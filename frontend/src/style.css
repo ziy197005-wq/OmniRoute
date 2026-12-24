@@ -1048,6 +1048,160 @@ a {
     gap: 13px;
   }
 }
+button.local {
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: none;
+  text-align: left;
+  justify-content: flex-start;
+}
+.specialists {
+  padding: 14px 18px;
+  background: var(--panel);
+  border-radius: 12px;
+  margin-bottom: 18px;
+}
+.specialists .row {
+  padding: 10px 0;
+}
+.allocation + .allocation {
+  border-top: 1px solid var(--line);
+}
+.allocation > .row {
+  padding: 14px 0;
+}
+.fileFilter,
+.bookmark,
+.grants label,
+.fileList label,
+.proposal,
+.pickedProject {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.bookmark {
+  border-bottom: 1px solid var(--line);
+  padding: 9px 0;
+}
+.bookmark .item {
+  color: var(--text);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.fileFilter {
+  color: var(--muted);
+  border-bottom: 1px solid var(--line);
+  padding: 6px 7px;
+}
+.fileFilter input {
+  border: 0;
+  padding: 6px 2px;
+}
+.fileList {
+  margin: 10px 0 14px;
+  max-height: 36dvh;
+  overflow: auto;
+}
+.fileList label,
+.grants label {
+  cursor: pointer;
+  font-weight: 400;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  padding: 7px 9px;
+  border-radius: 6px;
+}
+.fileList label:hover,
+.fileList label:has(:checked) {
+  background: var(--tint);
+  color: var(--accent);
+}
+.fileList input,
+.grants input {
+  margin: 0;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  accent-color: var(--accent);
+}
+.grants {
+  background: var(--panel);
+  padding: 4px 6px;
+  border-radius: 10px;
+  margin-bottom: 12px;
+}
+.grants label:has(:checked) {
+  color: var(--accent);
+}
+.target {
+  display: block;
+  margin-top: 15px;
+}
+.pickedProject > button:first-child {
+  color: var(--accent);
+  background: var(--tint);
+  border-color: var(--pale);
+  max-width: 85%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  font-size: 13px;
+}
+.proposal {
+  flex-wrap: wrap;
+  margin: 12px 0;
+}
+.proposal .success {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+dialog:has(.changes) {
+  width: min(800px, 95vw);
+}
+.changes {
+  overflow: auto;
+  max-height: 54dvh;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  line-height: 1.7;
+  tab-size: 2;
+}
+.changes span {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 1px 10px;
+  min-height: 1.6em;
+}
+.changes .added {
+  background: color-mix(in srgb, var(--green) 13%, var(--base));
+}
+.changes .removed {
+  background: color-mix(in srgb, var(--red) 12%, var(--base));
+}
+.changes .range {
+  background: var(--pale);
+  color: var(--accent);
+}
+@media (max-width: 620px) {
+  .projectButton span {
+    display: none;
+  }
+  .tools .bare {
+    padding: 5px;
+  }
+  .tools .selector {
+    flex-shrink: 1;
+  }
+  .tools .selector select {
+    max-width: 106px;
+  }
+  .tools .send {
+    flex: none;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: none !important;

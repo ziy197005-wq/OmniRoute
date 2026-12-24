@@ -21,6 +21,14 @@ async def cli(agent, prompt):
     path = shutil.which(tool)
     if not path:
         raise Failure(f"未找到 {tool}，请先安装并登录，再重启服务")
+    local = tool == "codex" and agent["provider"] == ollama.CODEX
+    if local:
+        try:
+            installed = await ollama.inventory()
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+            raise Failure("请先启动本机 Ollama")
+        if not any(a["model"] == agent["model"] for a in installed):
+            raise Failure("请填写本机已安装的 Ollama 对话模型 ID")
     args = (
         [
             "exec",
@@ -29,8 +37,16 @@ async def cli(agent, prompt):
             "--skip-git-repo-check",
             "--ephemeral",
             "--ignore-user-config",
-            "-c",
-            "features.multi_agent=false",
+            "--disable",
+            "multi_agent",
+            "--disable",
+            "unified_exec",
+            "--disable",
+            "shell_tool",
+            "--disable",
+            "plugins",
+            "--disable",
+            "apps",
         ]
         if tool == "codex"
         else [
@@ -43,6 +59,8 @@ async def cli(agent, prompt):
             '{"mcpServers":{}}',
         ]
     )
+    if local:
+        args.extend(["--oss", "--local-provider", "ollama"])
     if agent["model"]:
         args.extend(["--model", agent["model"]])
     if tool == "codex":
@@ -60,10 +78,37 @@ async def cli(agent, prompt):
             raise Failure("请安装原生 CLI 可执行文件")
         path, args = shutil.which("node"), [entry, *args]
     with tempfile.TemporaryDirectory() as wd:
+        env = None
+        if local:
+            env = {
+                k: v
+                for k, v in os.environ.items()
+                if k.upper()
+                in {
+                    "PATH",
+                    "PATHEXT",
+                    "SYSTEMROOT",
+                    "WINDIR",
+                    "TEMP",
+                    "TMP",
+                    "HOME",
+                    "USERPROFILE",
+                    "LOCALAPPDATA",
+                    "APPDATA",
+                    "COMSPEC",
+                    "LANG",
+                }
+            }
+            env.update(
+                CODEX_HOME=wd,
+                OLLAMA_HOST=ollama.BASE,
+                CODEX_OSS_BASE_URL=ollama.ENDPOINT,
+            )
         p = await asyncio.create_subprocess_exec(
             path,
             *args,
             cwd=wd,
+            env=env,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
@@ -76,6 +121,10 @@ async def cli(agent, prompt):
                 p.kill()
                 await p.wait()
         if p.returncode:
+            if local:
+                raise Failure(
+                    "本机 Codex 调用失败，请检查 CLI 版本、模型和 Ollama 服务"
+                )
             raise Failure(f"{tool} 调用失败，请核对版本、模型和本机登录状态")
         return raw.decode(errors="replace").strip()
 

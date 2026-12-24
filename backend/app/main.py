@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from pypdf import PdfReader
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import routing, ollama
+from . import routing, ollama, workspace
 from .providers import Failure, call
 from .store import (
     ROOT,
@@ -346,6 +346,7 @@ async def delete(id: str):
 
 
 class Input(BaseModel):
+    project: workspace.Project | None = None
     text: str = Field(min_length=1, max_length=60000)
     chat: str = ""
     agent: str = ""
@@ -360,9 +361,18 @@ class Input(BaseModel):
     retry: int | None = Field(default=None, ge=0)
 
 
+@app.post("/api/compare")
+def compare(body: workspace.Comparison):
+    return workspace.compare(body)
+
+
 @app.post("/api/plan")
 async def plan(data: Input):
     clean(plans)
+    if data.project and (
+        data.filename or data.document or data.picture or data.retry is not None
+    ):
+        raise Failure("项目文件与普通附件请分开发送")
     s = settings()
     models = agents()
     item = (
@@ -378,6 +388,7 @@ async def plan(data: Input):
         turn = item["turns"][-1]
         if (
             turn["mode"] != "multi"
+            or turn.get("project")
             or turn["filename"]
             or data.retry >= len(turn["tasks"])
             or turn["tasks"][data.retry]["status"] == "done"
@@ -415,6 +426,7 @@ async def plan(data: Input):
 
 
 class Run(BaseModel):
+    grant: workspace.Grant | None = None
     id: str
     agents: list[str]
     decision: str = ""
@@ -439,6 +451,9 @@ async def run(b: Run):
         if id not in t["choices"] or id not in models or id not in s.pool:
             raise Failure("模型未授权")
         t["agent"] = id
+    workspace.authorize(
+        data.project, b.grant, p["tasks"], models, s, p["mode"] == "multi"
+    )
     if p["resources"] and b.decision not in ("parallel", "serial"):
         r = await routing.snapshot(p["tasks"], models)
         if r["low"] or p["resources"]["low"]:
@@ -478,6 +493,7 @@ async def run(b: Run):
                 queue.put_nowait,
                 active,
                 prev,
+                b.grant,
             )
         )
         running[b.id] = (job, active)

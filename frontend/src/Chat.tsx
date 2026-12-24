@@ -10,9 +10,11 @@ import {
   RotateCcw,
   FileText,
   ChevronDown,
+  FolderOpen,
 } from "lucide-react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { Projects, contents, Proposal } from "./workspace";
 import {
   Modal,
   Pick,
@@ -22,9 +24,23 @@ import {
   type State,
   type Turn,
   type Plan,
+  type Project,
+  type Agent,
   type Chat as Conversation,
 } from "./core";
 const blank = { picture: "", document: "", filename: "" };
+function destination(agent?: Agent) {
+  if (!agent) return "未选择接收者";
+  if (agent.kind === "codex" || agent.kind === "claude")
+    return agent.provider === "Codex + Ollama"
+      ? "本机 Codex + Ollama"
+      : agent.provider + " · 可能发送至云端";
+  try {
+    return agent.provider + " · " + new URL(agent.url).host;
+  } catch {
+    return agent.provider;
+  }
+}
 const statuses: Record<string, string> = {
   running: "执行中",
   done: "已完成",
@@ -81,6 +97,11 @@ export function Chat({
     [merging, merge] = useState(false);
   const input = useRef<HTMLInputElement>(null),
     area = useRef<HTMLDivElement>(null);
+  const [directory, browse] = useState(false),
+    [project, choose] = useState<Project>();
+  const [grants, permit] = useState<number[][]>([]),
+    [writer, assign] = useState<number | null>(null),
+    [share, allow] = useState(false);
   const s = state.settings,
     pool = state.agents.filter((a) => s.pool.includes(a.id));
   useEffect(() => {
@@ -118,16 +139,20 @@ export function Chat({
     if (busy || (!text.trim() && retry == null)) return;
     lock(true);
     keep(false);
+    allow(false);
+    assign(null);
     try {
       const p: Plan = await api("plan", {
         text: retry == null ? text.trim() : "重试",
         chat: chat.id,
         multi,
         agent,
+        project: retry == null ? project : undefined,
         ...(retry == null ? file : blank),
         retry,
       });
       const assigned = p.tasks.map((t) => t.agent);
+      permit(p.tasks.map(() => []));
       if (p.confirm || p.resources?.low) {
         show(p);
         select(assigned);
@@ -145,8 +170,11 @@ export function Chat({
     save = remember,
   ) {
     lock(true);
-    show(undefined);
     try {
+      const grant = p.project
+        ? { contents: await contents(p.project), grants, writer, merge: share }
+        : undefined;
+      show(undefined);
       const r = await fetch("/api/run", {
         method: "POST",
         headers,
@@ -155,6 +183,7 @@ export function Chat({
           agents: assigned,
           decision,
           remember: save,
+          grant,
         }),
       });
       if (r.status === 409) {
@@ -209,10 +238,12 @@ export function Chat({
         pick("");
         toggle(false);
         attach(blank);
+        choose(undefined);
       }
       setChat(await api("chats/" + p.chat));
       await refresh();
     } catch (e) {
+      show(undefined);
       notice((e as Error).message);
     } finally {
       lock(false);
@@ -230,6 +261,22 @@ export function Chat({
       ]
     : chat.turns;
   const res = plan?.resources;
+  const summary = state.agents.find(
+    (a) => a.id === (s.summary || s.planner || s.router),
+  );
+  const valid =
+    !ids.includes("") &&
+    (!plan?.project ||
+      (plan.project.files.every((_, j) =>
+        grants.some((row) => row.includes(j)),
+      ) &&
+        (plan.project.target == null ||
+          (writer != null && grants[writer]?.includes(plan.project.target)))));
+  function resetFiles(count: number) {
+    permit(Array.from({ length: count }, () => []));
+    assign(null);
+    allow(false);
+  }
   return (
     <div className={"chat " + (turns.length ? "" : "start")}>
       <div className="scroll" ref={area}>
@@ -255,6 +302,11 @@ export function Chat({
           {turns.map((t, j) => (
             <article key={t.id}>
               <div className="question">
+                {t.project && (
+                  <small>
+                    {t.project.name} · {t.project.files.length} 个文件
+                  </small>
+                )}
                 {t.filename && <small>{t.filename}</small>}
                 {t.text}
               </div>
@@ -295,6 +347,7 @@ export function Chat({
                           </button>
                         )}
                       {t.mode === "multi" &&
+                        !t.project &&
                         !busy &&
                         j === turns.length - 1 &&
                         !t.filename &&
@@ -306,6 +359,18 @@ export function Chat({
                         )}
                     </span>
                   </header>
+                  {x.source && (
+                    <small>
+                      {x.agent !== x.recommended ? "已改派 · " : ""}
+                      {x.source}
+                    </small>
+                  )}
+                  {!!x.grants?.length && t.project && (
+                    <small>
+                      已授权{" "}
+                      {x.grants.map((j) => t.project!.files[j].path).join("、")}
+                    </small>
+                  )}
                   {x.type === "image" && x.status === "done" ? (
                     x.output.startsWith("data:") ? (
                       <a href={x.output} download="OmniRoute.png">
@@ -323,6 +388,12 @@ export function Chat({
                   ) : (
                     <Answer text={x.output || ""} />
                   )}
+                  {t !== current &&
+                    x.status === "done" &&
+                    t.project &&
+                    x.target != null && (
+                      <Proposal key={t.id} task={x} project={t.project} />
+                    )}
                 </div>
               ))}
               {t.summary && (
@@ -343,6 +414,23 @@ export function Chat({
       </div>
       {pool.length > 0 && (
         <div className="compose">
+          {project && (
+            <div className="pickedProject">
+              <button disabled={busy} onClick={() => browse(true)}>
+                <FolderOpen />
+                {project.name} · {project.files.length} 个文件 ·{" "}
+                {project.target == null ? "只读" : "生成修改建议"}
+              </button>
+              <button
+                disabled={busy}
+                className="bare"
+                aria-label="取消项目"
+                onClick={() => choose(undefined)}
+              >
+                <X />
+              </button>
+            </div>
+          )}
           {!!file.filename && (
             <button disabled={busy} onClick={() => attach(blank)}>
               <FileText />
@@ -382,10 +470,20 @@ export function Chat({
             <button
               className="bare"
               aria-label="上传附件"
-              disabled={busy}
+              disabled={busy || !!project}
               onClick={() => input.current?.click()}
             >
               <Paperclip />
+            </button>
+            <button
+              className={"bare projectButton " + (project ? "active" : "")}
+              disabled={busy || !!file.filename}
+              aria-label="项目"
+              title="选择项目文件"
+              onClick={() => browse(true)}
+            >
+              <FolderOpen />
+              <span>项目</span>
             </button>
             {!multi && (
               <label className="selector">
@@ -437,10 +535,19 @@ export function Chat({
           </div>
         </div>
       )}
+      {directory && (
+        <Projects
+          close={() => browse(false)}
+          initial={project}
+          select={choose}
+        />
+      )}
       {plan && (
         <Modal
           title={plan.retry != null ? "重试子任务" : "确认任务分配"}
-          close={() => show(undefined)}
+          close={() => {
+            if (!busy) show(undefined);
+          }}
         >
           <p>
             {modes[plan.mode]}
@@ -449,23 +556,108 @@ export function Chat({
               : ""}{" "}
             {plan.reason}
           </p>
+          {plan.project && (
+            <p className="hint">
+              仅勾选的文件会交给对应的执行者。本次关闭备用模型，回答会保存在本机会话中。
+              {plan.project.target != null
+                ? "请指定一项任务生成修改建议。"
+                : ""}
+            </p>
+          )}
           {plan.tasks.map((x, i) =>
             plan.retry != null && i !== plan.retry ? null : (
-              <div className="row" key={i}>
-                <div>
-                  <strong>
-                    {i + 1}. {x.title}
-                  </strong>
-                  <small>{x.instruction}</small>
+              <div className="allocation" key={i}>
+                <div className="row">
+                  <div>
+                    <strong>
+                      {i + 1}. {x.title}
+                    </strong>
+                    <small>{x.instruction}</small>
+                    {x.source && (
+                      <small>
+                        {ids[i] !== x.recommended ? "本次手动改派" : x.source}
+                      </small>
+                    )}
+                    <small>
+                      {destination(pool.find((a) => a.id === ids[i]))}
+                    </small>
+                  </div>
+                  <Pick
+                    placeholder="选择执行者"
+                    list={pool.filter((a) => x.choices.includes(a.id))}
+                    id={ids[i]}
+                    set={(v) => {
+                      select(ids.map((id, j) => (i === j ? v : id)));
+                      permit(grants.map((g, j) => (j === i ? [] : g)));
+                      if (writer === i) assign(null);
+                    }}
+                  />
                 </div>
-                <Pick
-                  placeholder="选择执行者"
-                  list={pool.filter((a) => x.choices.includes(a.id))}
-                  id={ids[i]}
-                  set={(v) => select(ids.map((id, j) => (i === j ? v : id)))}
-                />
+                {plan.project &&
+                  (pool.find((a) => a.id === ids[i])?.files ? (
+                    <div className="grants">
+                      {plan.project.files.map((f, j) => (
+                        <label key={f.path}>
+                          <input
+                            type="checkbox"
+                            checked={!!grants[i]?.includes(j)}
+                            onChange={(e) => {
+                              permit(
+                                grants.map((g, k) =>
+                                  k !== i
+                                    ? g
+                                    : e.target.checked
+                                      ? [...g, j]
+                                      : g.filter((n) => n !== j),
+                                ),
+                              );
+                              if (
+                                !e.target.checked &&
+                                writer === i &&
+                                plan.project?.target === j
+                              )
+                                assign(null);
+                            }}
+                          />
+                          {f.path}
+                        </label>
+                      ))}
+                      {plan.project.target != null && (
+                        <label>
+                          <input
+                            type="radio"
+                            name="writer"
+                            checked={writer === i}
+                            disabled={!grants[i]?.includes(plan.project.target)}
+                            onChange={() => assign(i)}
+                          />
+                          为 {plan.project.files[plan.project.target].path}{" "}
+                          生成修改建议
+                        </label>
+                      )}
+                    </div>
+                  ) : (
+                    <small>此模型未授权读取文件，仍可执行纯文本任务。</small>
+                  ))}
               </div>
             ),
+          )}
+          {plan.project && !valid && (
+            <small>
+              每个文件至少分给一个任务。若需要改代码，请指定修改任务。
+            </small>
+          )}
+          {plan.project && plan.mode === "multi" && s.merge && (
+            <label className="remember">
+              <input
+                type="checkbox"
+                checked={share}
+                disabled={!summary?.files}
+                onChange={(e) => allow(e.target.checked)}
+              />
+              将结果交给 {summary?.name} 汇总（{destination(summary)}
+              ，可能包含文件内容）
+            </label>
           )}
           {plan.mode === "rules" && (
             <label className="remember">
@@ -494,14 +686,14 @@ export function Chat({
             {res?.low ? (
               <>
                 <button
-                  disabled={ids.includes("")}
+                  disabled={!valid || busy}
                   onClick={() => run(plan, ids, "parallel")}
                 >
                   继续并行
                 </button>
                 <button
                   className="primary"
-                  disabled={ids.includes("")}
+                  disabled={!valid || busy}
                   onClick={() => run(plan, ids, "serial")}
                 >
                   改用串行
@@ -509,12 +701,17 @@ export function Chat({
               </>
             ) : (
               <>
-                <button onClick={() => select(plan.tasks.map((t) => t.agent))}>
+                <button
+                  onClick={() => {
+                    select(plan.tasks.map((t) => t.agent));
+                    resetFiles(plan.tasks.length);
+                  }}
+                >
                   恢复推荐
                 </button>
                 <button
                   className="primary"
-                  disabled={ids.includes("")}
+                  disabled={!valid || busy}
                   onClick={() => run(plan, ids)}
                 >
                   确认并执行

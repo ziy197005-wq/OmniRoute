@@ -27,6 +27,7 @@ export const catalog: Record<string, string[]> = {
   Ollama: [ollama, "http://127.0.0.1:11434/v1"],
   "LM Studio": ["", "http://127.0.0.1:1234/v1"],
   "Codex CLI": [codex, "", "codex"],
+  "Codex + Ollama": [codex, "", "codex"],
   "Claude Code": [claude, "", "claude"],
   自定义: ["", ""],
 };
@@ -52,6 +53,7 @@ export type Rule = {
   backup: string;
 };
 export type Settings = {
+  distribution: "planner" | "specialist" | "balanced";
   smart: boolean;
   pool: string[];
   router: string;
@@ -87,6 +89,10 @@ export type State = {
   logs: Log[];
 };
 export type Task = {
+  source?: string;
+  recommended?: string;
+  grants?: number[];
+  target?: number;
   title: string;
   instruction: string;
   type: string;
@@ -104,7 +110,15 @@ export type Resources = {
   memory: number;
   low: boolean;
 };
+export type Project = {
+  id: string;
+  name: string;
+  files: { path: string; digest: string }[];
+  target: number | null;
+};
 export type Plan = {
+  project?: Project;
+  distribution?: Settings["distribution"];
   id: string;
   mode: string;
   chat: string;

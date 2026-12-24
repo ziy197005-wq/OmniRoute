@@ -85,12 +85,14 @@ function Connect({
   initial,
   existing,
   local,
+  installed,
   close,
   added,
 }: {
   initial: string;
   existing?: Agent;
   local?: LocalModel;
+  installed: LocalModel[];
   close: () => void;
   added: (id: string) => Promise<void>;
 }) {
@@ -131,6 +133,7 @@ function Connect({
     [error, fail] = useState(""),
     [busy, wait] = useState(false);
   const cli = !!catalog[form.provider][2];
+  const localCli = form.provider === "Codex + Ollama";
   const [models, list] = useState<string[]>([]);
   const [details, describe] = useState<LocalModel[]>([]);
   const [seconds, time] = useState(0);
@@ -285,12 +288,24 @@ function Connect({
           <label>
             模型 ID
             <input
+              list={localCli ? "installed-models" : undefined}
               value={form.model}
               placeholder={
-                cli ? "留空使用本机默认模型" : "填写服务商提供的模型 ID"
+                localCli
+                  ? "本机 Ollama 模型 ID"
+                  : cli
+                    ? "留空使用本机默认模型"
+                    : "填写服务商提供的模型 ID"
               }
               onChange={(e) => change({ model: e.target.value.trim() })}
             />
+            {localCli && (
+              <datalist id="installed-models">
+                {installed.map((m) => (
+                  <option key={m.model} value={m.model} />
+                ))}
+              </datalist>
+            )}
           </label>
           {!cli && (
             <label>
@@ -343,9 +358,11 @@ function Connect({
         <small>
           {local
             ? "已从本机 Ollama 读取模型能力。请先测试，再保存连接。"
-            : cli
-              ? "使用本机 CLI 登录状态，在临时目录以受限模式执行。"
-              : "请核对服务地址。密钥仅通过系统凭据保护后保存。"}
+            : localCli
+              ? "通过 Codex CLI 调用本机已安装的 Ollama 对话模型，不使用云端登录。"
+              : cli
+                ? "使用本机 CLI 登录状态，在临时目录以受限模式执行。"
+                : "请核对服务地址。密钥仅通过系统凭据保护后保存。"}
           测试会发起真实{form.kind === "image" ? "图片生成" : "模型"}
           请求，可能产生费用。
         </small>
@@ -361,6 +378,7 @@ function Connect({
             onClick={() => submit(false)}
             disabled={
               !form.name.trim() ||
+              (localCli && !form.model) ||
               (!cli && (!form.model || !form.url)) ||
               (!!existing?.hasKey && !form.key)
             }
@@ -707,7 +725,7 @@ export function Control({
   const providers = (
     <div className="providers">
       {Object.keys(catalog)
-        .slice(0, tab === 0 ? 5 : 15)
+        .slice(0, tab === 0 ? 5 : -1)
         .map((k) => (
           <button key={k} onClick={() => add(k)}>
             <Icon name={k} />
@@ -993,6 +1011,65 @@ export function Control({
               "跟随路由模型",
             )}
             {check("checkMulti")}
+            <div className="row">
+              <div>
+                <strong>子任务分配策略</strong>
+                <small>先由 LLM 拆分，再按策略分配，可在确认时改派。</small>
+              </div>
+              <select
+                aria-label="子任务分配策略"
+                value={s.distribution}
+                onChange={(e) =>
+                  patch({
+                    distribution: e.target.value as Settings["distribution"],
+                  })
+                }
+              >
+                <option value="planner">跟随拆分模型</option>
+                <option value="specialist">按任务类型分工</option>
+                <option value="balanced">均衡分配</option>
+              </select>
+            </div>
+            {s.distribution === "balanced" && (
+              <p className="hint">
+                优先分配给本轮任务较少的可用
+                Agent。数量相同时采用拆分模型的建议。
+              </p>
+            )}
+            {s.distribution === "specialist" && (
+              <div className="specialists">
+                <small>
+                  与本地规则共用执行模型和备用模型。未指定时采用拆分模型的建议。
+                </small>
+                {s.rules.map(
+                  (r, i) =>
+                    ["simple", "complex", "code", "vision", "image"].includes(
+                      r.type,
+                    ) && (
+                      <div className="row" key={r.type}>
+                        <strong>{r.title}</strong>
+                        <Pick
+                          label={r.title + "优先模型"}
+                          list={pool.filter((a) =>
+                            ["vision", "image"].includes(r.type)
+                              ? a.kind === r.type
+                              : a.kind !== "image",
+                          )}
+                          id={r.agent}
+                          set={(agent) =>
+                            patch({
+                              rules: s.rules.map((rule, j) =>
+                                j === i ? { ...rule, agent } : rule,
+                              ),
+                            })
+                          }
+                          placeholder="跟随拆分模型"
+                        />
+                      </div>
+                    ),
+                )}
+              </div>
+            )}
             {num("concurrency", "最大并发数", 2, 16)}
             {num("maximum", "最大子任务数", 2, 20)}
             <p className="hint">
@@ -1089,6 +1166,7 @@ export function Control({
       )}
       {adding && (
         <Connect
+          installed={runtime?.models || []}
           initial={adding}
           close={closeForm}
           existing={existing}

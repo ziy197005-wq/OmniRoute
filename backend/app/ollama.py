@@ -6,6 +6,11 @@ import httpx
 
 BASE = "http://127.0.0.1:11434"
 ENDPOINT = BASE + "/v1"
+CODEX = "Codex + Ollama"
+
+
+def local_runtime(a):
+    return native(a) or (a.get("kind") == "codex" and a.get("provider") == CODEX)
 
 
 def native(a):

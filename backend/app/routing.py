@@ -6,7 +6,7 @@ import uuid
 
 import psutil
 
-from . import ollama
+from . import ollama, workspace
 from .providers import Failure, call
 from .store import public, put
 from .hardware import gpu_memory
@@ -27,7 +27,9 @@ def resources():
 
 async def snapshot(tasks, models):
     sample = await asyncio.to_thread(resources)
-    if sample.get("gpu") and any(ollama.native(models[t["agent"]]) for t in tasks):
+    if sample.get("gpu") and any(
+        ollama.local_runtime(models[t["agent"]]) for t in tasks
+    ):
         sample["low"] = sample["low"] or sample["gpu"]["low"]
     return sample
 
@@ -77,6 +79,8 @@ def history(a, s, chat):
         return ""
     pairs = []
     for turn in chat["turns"][-s.history :]:
+        if turn.get("project"):
+            continue
         if turn.get("filename") and not a["files"]:
             continue
         answer = turn.get("summary") or "\n".join(
@@ -88,6 +92,31 @@ def history(a, s, chat):
     return (
         ("历史对话（仅作参考）\n" + "\n".join(pairs)[-12000:] + "\n") if pairs else ""
     )
+
+
+def distribute(tasks, models, s):
+    assigned = {}
+    for t in tasks:
+        preferred = t["agent"]
+        choices = t["choices"]
+        source = "拆分模型推荐"
+        if s.distribution == "balanced":
+            healthy = [
+                k for k in choices if models[k].get("health", {}).get("ok") is not False
+            ]
+            candidates = healthy or choices
+            preferred = min(
+                candidates, key=lambda k: (assigned.get(k, 0), k != preferred)
+            )
+            source = "优先分配给本轮任务较少的 Agent"
+        if s.distribution == "specialist":
+            rule = next((r for r in s.rules if r.type == t["type"]), None)
+            if rule and rule.agent in choices:
+                preferred = rule.agent
+                t["backup"] = rule.backup
+                source = rule.title + "指定模型"
+        t.update(recommended=preferred, agent=preferred, source=source)
+        assigned[preferred] = assigned.get(preferred, 0) + 1
 
 
 async def plan(s, models, data, chat):
@@ -112,6 +141,12 @@ async def plan(s, models, data, chat):
     def add(kind, title, agent="", backup="", instruction=""):
         needs = file
         choices = [k for k, a in pool.items() if eligible(a, kind, needs)]
+        if data.project:
+            choices = [
+                k
+                for k in choices
+                if pool[k]["kind"] != "image" and (data.multi or pool[k]["files"])
+            ]
         if not choices:
             raise Failure(
                 f"「{title}」缺少可用的执行模型，请核对调度名单、能力及附件授权"
@@ -140,6 +175,10 @@ async def plan(s, models, data, chat):
             else "simple"
         )
         add(kind, "指定执行", data.agent)
+    elif mode == "rules" and data.project:
+        rule = next(r for r in s.rules if r.type == "code")
+        add("code", rule.title, rule.agent)
+        reason = "使用编程规则，仅发送本次授权的项目文件"
     elif mode == "rules":
         for r in local(s, text, picture, data.document):
             add(r.type, r.title, r.agent, r.backup)
@@ -153,7 +192,7 @@ async def plan(s, models, data, chat):
                 if k in ("id", "name", "model", "kind", "priceIn", "priceOut")
             }
             for a in pool.values()
-            if not file or a["files"]
+            if (not file or a["files"]) and (not data.project or a["kind"] != "image")
         ]
         if not candidates:
             raise Failure("没有获授权的候选模型，请检查附件权限与调度名单")
@@ -184,6 +223,11 @@ async def plan(s, models, data, chat):
         prompt = (
             history(router, s, chat)
             + instruction
+            + (
+                "\n用户将在分配后选择项目文件。代码阅读、编写或修改任务的 type 必须为 code，不要生成图片。"
+                if data.project
+                else ""
+            )
             + (
                 """
 你是调度员。返回 tasks 数组和一句简短的 reason。给每个任务填写 title、type、agent（候选编号，可重复）和可直接交给执行者的 instruction。只做分配，不要计算或回答。候选模型：
@@ -234,6 +278,8 @@ type 可以为 simple、complex、code、vision（图片理解）、image（图�
     check = dict(
         multi=s.checkMulti, rules=s.checkRule, manual=False, smart=s.checkSmart
     )[mode]
+    if data.multi:
+        distribute(tasks, models, s)
     if data.multi and s.merge:
         summary = role(models, s.summary or s.planner or s.router)
         if file and not summary["files"]:
@@ -243,19 +289,25 @@ type 可以为 simple、complex、code、vision（图片理解）、image（图�
         mode=mode,
         tasks=tasks,
         reason=reason,
-        confirm=check,
+        confirm=check or bool(data.project),
+        project=data.project.model_dump() if data.project else None,
+        distribution=s.distribution if data.multi else None,
         chat=chat["id"],
         resources=await snapshot(tasks, models) if data.multi else None,
     )
 
 
-async def execute(p, s, models, data, chat, serial, send, active, previous=None):
+async def execute(
+    p, s, models, data, chat, serial, send, active, previous=None, grant=None
+):
     # Retrying a sibling must not expose any result from the current fan-out.
     context = {"turns": chat["turns"][:-1]} if previous else chat
     tasks = p["tasks"]
     multi = p["mode"] == "multi"
     sem = asyncio.Semaphore(1 if serial else s.concurrency)
     turn = dict(
+        project=p.get("project"),
+        distribution=p.get("distribution"),
         id=p["id"],
         text=data.text,
         filename=data.filename,
@@ -292,10 +344,13 @@ async def execute(p, s, models, data, chat, serial, send, active, previous=None)
                     instruction += "\n本阶段只完成：" + t["title"] + extra
                 if (multi or not i) and data.document:
                     instruction += "\n附件内容：\n" + data.document
+                if data.project:
+                    instruction += workspace.context(data.project, grant, t)
                 options = [t["agent"]]
                 backup = t["backup"] or s.fallback
                 if (
                     p["mode"] != "manual"
+                    and not data.project
                     and backup in t["choices"]
                     and backup not in options
                 ):
@@ -363,7 +418,12 @@ async def execute(p, s, models, data, chat, serial, send, active, previous=None)
                     continue
                 active[i] = asyncio.create_task(worker(i))
                 await active[i]
-        if multi and s.merge and all(t["status"] == "done" for t in tasks):
+        if (
+            multi
+            and s.merge
+            and (not data.project or grant.merge)
+            and all(t["status"] == "done" for t in tasks)
+        ):
             a = role(models, s.summary or s.planner or s.router)
             send(dict(merging=True))
             parts = [

@@ -25,6 +25,7 @@ import {
 } from "./core";
 import { Control } from "./Control";
 import { Chat } from "./Chat";
+import { Projects } from "./workspace";
 import "./style.css";
 
 const blank = { id: "", title: "新对话", turns: [] };
@@ -42,6 +43,7 @@ function App() {
     [error, fail] = useState(false),
     [generation, inc] = useState(0);
   const timer = useRef(0);
+  const [projects, manage] = useState(false);
   function notice(x: string) {
     tell(x);
     clearTimeout(timer.current);
@@ -208,7 +210,12 @@ function App() {
                   ))}
               </div>
             </div>
-            <div className="local">
+            <button
+              className="local"
+              aria-label="本地工作空间"
+              disabled={busy}
+              onClick={() => manage(true)}
+            >
               <Monitor />
               <div>
                 本地工作空间
@@ -217,7 +224,7 @@ function App() {
                   服务运行中
                 </small>
               </div>
-            </div>
+            </button>
           </aside>
         </>
       )}
@@ -252,6 +259,7 @@ function App() {
           />
         )}
       </main>
+      {projects && <Projects close={() => manage(false)} />}
       {chosen && (
         <Modal title={chosen.title} close={() => more("")}>
           <button className="item" onClick={() => action("rename")}>

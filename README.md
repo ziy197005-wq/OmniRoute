@@ -2,6 +2,34 @@
 
 OmniRoute 是本地单用户的多模型对话与调度平台。平台管理计划、执行、上下文和结果。执行模型无法通过平台直接调用其他执行模型。
 
+## 0.11.0 混合调度与项目文件
+
+在「路由控制 → 多任务设置」选择子任务分配策略。旧配置默认跟随拆分模型。三种策略均先调用 LLM 拆分，启用执行前确认后可以手动改派。
+
+| 策略 | 如何选择执行者 |
+| --- | --- |
+| 跟随拆分模型 | 使用规划结果中符合能力和调度名单的模型 |
+| 按任务类型分工 | 依据 LLM 标注的任务类型使用指定模型，和本地规则共享分配设置。未指定时保留规划建议 |
+| 均衡分配 | 在能力匹配的模型之间优先选择本轮任务较少的执行者，尽量避开最近复测失败的连接。同等条件下保留规划建议 |
+
+### 用本机 Ollama 和 Codex 联调
+
+1. 接入一个本机 Ollama 对话模型，作为路由和拆分模型。
+2. 在「模型与 Agent」选择「Codex + Ollama」，填写同一台电脑已安装的模型 ID，例如 `qwen3.5:2b`。它通过 Codex CLI 的本地模型模式调用 Ollama，要求 PATH 中有支持该模式的 Codex。普通「Codex CLI」使用自身的登录配置，可能调用云端服务。
+3. 两个连接都要测试并保存，确保都在调度名单中。选「均衡分配」，保存配置，开启多任务并输入两个独立问题。确认弹窗会显示分配来源、执行者与接收地址。
+
+同一模型可以通过不同接口接入。平台并行派发，实际推理速度受 Ollama 并发配置、内存和显存影响。
+
+### 打开本地项目
+
+1. 用桌面版 Edge 或 Chrome 打开本机工作台。在侧栏「本地工作空间」添加目录，或在对话输入框点「项目」直接选择。目录句柄存放在当前浏览器的 IndexedDB 中。更换浏览器、访问地址或清理网站数据后可能需要重新授权。
+2. 搜索并选择最多 8 个 UTF-8 源码或文本文件，合计最多 60,000 字节。界面会跳过点开头的文件、常见凭据文件及依赖目录。请自行确认内容可以分享，文件名过滤无法识别所有敏感信息。
+3. 默认只读。如需修改，在「允许提出修改的文件」选择一个已有文件。项目任务不能同时上传普通附件。规划器可看到任务描述和已授权的普通历史，文件正文只在确认后交给逐项勾选的执行者。项目任务不自动切换备用模型。使用多任务时需单独勾选是否允许汇总模型接收结果。
+4. 在确认窗口逐项分配文件。改派后需重新勾选。如需修改，选中一个有权读取目标文件的任务负责提出修改建议。每次只能有一个目标和一项修改任务。
+5. 回答生成后点「预览修改」，核对完整差异后点「确认写入」。浏览器可能请求写权限。文件变化或返回格式不正确时拒绝写入。可以在当前对话页面撤销最近一次写入，离开页面或刷新后撤销信息会丢失。修改重要文件前建议保留版本记录。
+
+原文件不会自动交给其他任务。会话会保存相对文件名、内容摘要值、模型回答与授权记录，回答可能包含完整源码。项目轮次不再作为后续模型的历史输入。移除项目只移除浏览器中的目录记录，不会删除磁盘文件或既有会话。当前不支持新建、删除项目文件或执行项目命令。
+
 ## 0.10.0 本机模型联调
 
 启动 Ollama 后，在「路由控制」中选择「接入本机模型」。OmniRoute 会预填模型名称和能力。点击「测试连接」，成功后点击「保存 Agent」，再点击「保存配置」。已有连接时，入口在「模型与 Agent」。
@@ -39,7 +67,7 @@ OmniRoute 是本地单用户的多模型对话与调度平台。平台管理计�
 
 默认地址的本机 Ollama 使用[原生对话接口](https://docs.ollama.com/api/chat)和[结构化输出](https://docs.ollama.com/capabilities/structured-outputs)，请求关闭思考模式。部分模型可能不支持该选项。其他文本和视觉服务使用 OpenAI 兼容的 Chat Completions，图片生成使用 Images Generations。预置地址供快速填写，服务商可用模型、区域和授权以实际账户为准。部分服务没有模型列表接口，可手动填写 ID。参见 [Gemini 兼容接口](https://ai.google.dev/gemini-api/docs/openai)、[Claude 兼容接口](https://docs.anthropic.com/en/api/openai-sdk) 和 [DeepSeek 接口](https://api-docs.deepseek.com/)。
 
-本地软件适配 [Codex CLI](https://developers.openai.com/codex/noninteractive/) 与 [Claude Code](https://code.claude.com/docs/en/cli-reference)。需已登录并可从 PATH 找到可执行文件。使用隔离临时目录，Codex 使用只读沙箱，Claude Code 关闭工具。当前不支持写入实际项目或交互式授权。CLI 自身的配置和权限仍需在本机管理。
+本地软件适配 [Codex CLI](https://developers.openai.com/codex/noninteractive/) 与 [Claude Code](https://code.claude.com/docs/en/cli-reference)。CLI 必须可从 PATH 找到，云端模式需在本机完成登录授权。所有调用在临时目录启动，Codex 使用只读沙箱并禁用 shell、插件及子 Agent，Claude Code 关闭工具。文件通过任务输入发送，只有浏览器可以在确认后写回。CLI 自身配置和权限仍需在本机管理。
 
 ## 数据与验证边界
 
@@ -65,5 +93,7 @@ npm --prefix frontend test
 ```
 
 要额外验证真实本机模型，启动 Ollama，在当前终端设置 `$env:OMNI_TEST_LOCAL='qwen3.5:2b'`，运行 `.venv\Scripts\python.exe -X utf8 -m pytest -qs backend/tests/test_live_ollama.py`。该测试要求模型已经安装，使用临时数据库，资源紧张时停止。
+
+混合接口联调可设置 `$env:OMNI_TEST_MIXED='qwen3.5:2b'` 后运行 `.venv\Scripts\python.exe -X utf8 -m pytest -qs backend/tests/test_live_mixed.py`。测试使用虚构文件内容并在独立数据库中运行。它在收到资源不足的提示后显式选择串行，工作台始终等待用户决定。
 
 日常开发在 `dev` 集成，在 `test` 验收，稳定版本进入 `main`。详见 [产品约定](docs/PRD.md)、[界面设计](docs/DESIGN.md) 和 [系统设计](docs/ARCHITECTURE.md)。

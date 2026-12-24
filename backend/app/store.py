@@ -156,6 +156,7 @@ def defaults():
 
 
 class Settings(BaseModel):
+    distribution: Literal["planner", "specialist", "balanced"] = "planner"
     smart: bool = True
     pool: list[str] = Field(default_factory=list, max_length=100)
     router: str = ""
