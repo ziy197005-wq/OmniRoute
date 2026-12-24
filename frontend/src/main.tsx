@@ -36,7 +36,7 @@ function App() {
     [chat, open] = useState<Conversation>(blank),
     [busy, lock] = useState(false);
   const [dark, theme] = useState(localStorage.theme === "dark"),
-    [fold, toggle] = useState(innerWidth < 800),
+    [fold, toggle] = useState(innerWidth <= 800),
     [search, filter] = useState(""),
     [menu, more] = useState(""),
     [msg, tell] = useState(""),
@@ -54,6 +54,12 @@ function App() {
     set(next);
     return next;
   }
+  useEffect(() => {
+    const narrow = matchMedia("(max-width: 800px)");
+    const resize = () => toggle(narrow.matches);
+    narrow.addEventListener("change", resize);
+    return () => narrow.removeEventListener("change", resize);
+  }, []);
   useEffect(() => {
     refresh()
       .then((s) =>
@@ -111,7 +117,7 @@ function App() {
       }
     }
     page(settings);
-    if (innerWidth < 800) toggle(true);
+    if (innerWidth <= 800) toggle(true);
   }
   const chosen = state.chats.find((c) => c.id === menu);
   async function action(kind: string) {
@@ -232,7 +238,7 @@ function App() {
         <div className="bar">
           <button
             className="bare"
-            aria-label="折叠导航"
+            aria-label={fold ? "展开侧栏" : "折叠导航"}
             onClick={() => toggle(!fold)}
           >
             <PanelLeft />

@@ -202,8 +202,10 @@ async def request(agent, prompt, picture, usage, emit):
 
 async def call(a, prompt, role, timeout, chat="", picture="", emit=None):
     start = time.time()
+    clock = time.monotonic()
     usage = {}
     ok = False
+    cancelled = False
     try:
         async with asyncio.timeout(timeout):
             answer = await request(a, prompt, picture, usage, emit)
@@ -211,6 +213,9 @@ async def call(a, prompt, role, timeout, chat="", picture="", emit=None):
             raise Failure("模型未返回内容")
         ok = True
         return answer
+    except asyncio.CancelledError:
+        cancelled = True
+        raise
     except (TimeoutError, httpx.TimeoutException):
         raise Failure("调用超时，请调整超时时间")
     except httpx.HTTPStatusError as e:
@@ -233,16 +238,21 @@ async def call(a, prompt, role, timeout, chat="", picture="", emit=None):
             for x in [i, o, a.get("priceIn"), a.get("priceOut")]
         ):
             cost = (i * a["priceIn"] + o * a["priceOut"]) / 1_000_000
+        log_id = a.get("_execution") or uuid.uuid4().hex
         put(
             "log",
-            uuid.uuid4().hex,
+            log_id,
             dict(
+                id=log_id,
+                agent=a.get("id"),
+                revision=a.get("revision"),
+                cancelled=cancelled,
                 name=a["name"],
                 role=role,
                 chat=chat,
                 ok=ok,
                 at=start,
-                elapsed=round(time.time() - start, 2),
+                elapsed=round(time.monotonic() - clock, 3),
                 input=i,
                 output=o,
                 cost=cost,

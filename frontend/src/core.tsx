@@ -52,8 +52,10 @@ export type Rule = {
   agent: string;
   backup: string;
 };
+export type Preference = "planner" | "auto" | "quality" | "speed" | "cost";
 export type Settings = {
-  distribution: "planner" | "specialist" | "balanced";
+  singlePreference: Preference;
+  distribution: Preference | "specialist" | "balanced" | "providers";
   smart: boolean;
   pool: string[];
   router: string;
@@ -72,6 +74,7 @@ export type Settings = {
   rules: Rule[];
 };
 export type Log = {
+  cancelled?: boolean;
   name: string;
   role: string;
   chat: string;
@@ -83,12 +86,30 @@ export type Log = {
   cost: number | null;
 };
 export type State = {
+  weights: Record<string, number[]>;
+  profiles: Record<
+    string,
+    {
+      calls: number;
+      successes: number;
+      seconds: number | null;
+      votes: number;
+      likes: number;
+      price: number | null;
+    }
+  >;
   agents: Agent[];
   settings: Settings;
   chats: { id: string; title: string }[];
   logs: Log[];
 };
 export type Task = {
+  provider?: string;
+  execution?: string;
+  rating?: number;
+  startMs?: number | null;
+  endMs?: number | null;
+  retried?: boolean;
   source?: string;
   recommended?: string;
   grants?: number[];

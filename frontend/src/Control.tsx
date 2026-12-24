@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { PreferenceOptions, Profiles, Weights } from "./Performance";
 import {
   Plus,
   Trash2,
@@ -462,7 +463,7 @@ function Costs({ logs, chats }: { logs: Log[]; chats: State["chats"] }) {
                 <td>{l.name}</td>
                 <td>
                   {l.role}
-                  {!l.ok && " · 失败"}
+                  {l.cancelled ? " · 已取消" : !l.ok && " · 失败"}
                 </td>
                 <td>{l.elapsed}s</td>
                 <td>
@@ -800,6 +801,32 @@ export function Control({
                 "负责分析任务并选择执行模型",
                 "选择路由模型",
               )}
+            {s.smart && (
+              <>
+                <div className="row">
+                  <div>
+                    <strong>单任务选模偏好</strong>
+                    <small>
+                      仅用于 LLM 智能路由。手动指定和本地规则保持原样。
+                    </small>
+                  </div>
+                  <select
+                    aria-label="单任务选模偏好"
+                    value={s.singlePreference}
+                    onChange={(e) =>
+                      patch({
+                        singlePreference: e.target
+                          .value as Settings["singlePreference"],
+                      })
+                    }
+                  >
+                    <option value="planner">跟随路由模型</option>
+                    <PreferenceOptions />
+                  </select>
+                </div>
+                <Weights state={state} mode={s.singlePreference} />
+              </>
+            )}
             {check(s.smart ? "checkSmart" : "checkRule")}
             <section>
               <header>
@@ -1028,8 +1055,18 @@ export function Control({
                 <option value="planner">跟随拆分模型</option>
                 <option value="specialist">按任务类型分工</option>
                 <option value="balanced">均衡分配</option>
+                <option value="providers">跨服务商均衡</option>
+                <PreferenceOptions />
               </select>
             </div>
+            <Weights state={state} mode={s.distribution} />
+            {s.distribution === "providers" && (
+              <p className="hint">
+                优先分给本轮任务较少的服务商，再平衡各自的
+                Agent。自定义服务按主机和端口分组，本机 Ollama 和 Codex + Ollama
+                归为同组。仅有一组时仍可执行。
+              </p>
+            )}
             {s.distribution === "balanced" && (
               <p className="hint">
                 优先分配给本轮任务较少的可用
@@ -1098,7 +1135,12 @@ export function Control({
             </section>
           </>
         )}
-        {tab === 3 && <Costs logs={state.logs} chats={state.chats} />}
+        {tab === 3 && (
+          <>
+            <Profiles state={state} />
+            <Costs logs={state.logs} chats={state.chats} />
+          </>
+        )}
         {tab === 4 && (
           <>
             <h3>调用策略</h3>
@@ -1119,7 +1161,7 @@ export function Control({
               </p>
               <p>
                 本地 CLI 在独立临时目录执行。Codex 使用只读模式，Claude Code
-                关闭工具。当前版本不开放项目写入和命令授权。
+                关闭工具。项目文件仅在浏览器内由你确认写入，不能执行项目命令。
               </p>
             </section>
           </>

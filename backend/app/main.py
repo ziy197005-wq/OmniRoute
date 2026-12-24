@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from pypdf import PdfReader
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import routing, ollama, workspace
+from . import routing, ollama, workspace, performance
 from .providers import Failure, call
 from .store import (
     ROOT,
@@ -88,11 +88,15 @@ def listing():
 
 @app.get("/api/state")
 def state():
+    models = agents()
+    logs = all_items("log", 1000)
     return dict(
-        agents=[public(a) for a in agents().values()],
+        agents=[public(a) for a in models.values()],
+        profiles=performance.profiles(models, logs),
+        weights=performance.WEIGHTS,
         settings=settings(),
         chats=listing(),
-        logs=all_items("log", 1000),
+        logs=logs,
     )
 
 
@@ -231,12 +235,14 @@ async def add(body: Save):
         cipher = protect(id, c.key)
     except Exception:
         raise Failure("系统凭据保护不可用，未保存密钥")
+    same_model = previous and previous["model"] == c.model and previous["url"] == c.url
     put(
         "agent",
         id,
         {
             **c.model_dump(exclude={"key"}),
             "id": id,
+            "revision": previous.get("revision") if same_model else uuid.uuid4().hex,
             "cipher": cipher,
             "health": proof[2],
         },
@@ -316,12 +322,64 @@ def extract(file: UploadFile):
     raise Failure("无法提取文字，请使用非扫描、未加密的 PDF")
 
 
-@app.get("/api/chats/{id}")
 def chat(id: str):
     item = get("chat", id)
     if not item:
         raise Failure("未找到会话")
     return item
+
+
+@app.get("/api/chats/{id}")
+def read_chat(id: str):
+    item = chat(id)
+    tasks = [
+        task
+        for turn in item["turns"]
+        for task in turn["tasks"]
+        if task.get("execution")
+    ]
+    if tasks:
+        ratings = dict(
+            sql(
+                "select id,json_extract(body,'$.rating') from items "
+                "where kind='log' and id in (select value from json_each(?))",
+                json.dumps([t["execution"] for t in tasks]),
+            )
+        )
+        for task in tasks:
+            task["rating"] = ratings.get(task["execution"]) or 0
+    return item
+
+
+class Feedback(BaseModel):
+    execution: str = Field(pattern=r"^[0-9a-f]{32}$")
+    rating: int = Field(ge=-1, le=1, strict=True)
+
+
+@app.post("/api/chats/{id}/feedback")
+async def feedback(id: str, body: Feedback):
+    if id in busy:
+        raise Failure("请等待当前任务完成")
+    log = get("log", body.execution)
+    if (
+        not log
+        or log["role"] != "执行"
+        or not log["ok"]
+        or log["chat"] != id
+        or not any(
+            task.get("execution") == body.execution and task["status"] == "done"
+            for turn in get("chat", id, {}).get("turns", [])
+            for task in turn["tasks"]
+        )
+    ):
+        raise Failure("未找到可评价的执行结果")
+    # Changing a vote must not reorder execution history.
+    sql(
+        "update items set body=json_set(body,'$.rating',?) where kind='log' and id=?",
+        body.rating,
+        body.execution,
+    )
+    return {"rating": body.rating}
 
 
 class Rename(BaseModel):

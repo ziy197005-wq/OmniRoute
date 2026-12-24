@@ -1,6 +1,6 @@
 """Local development fixture. Uses an isolated DB and no remote provider."""
 
-import os, tempfile, json, re
+import asyncio, os, tempfile, json, re
 from fastapi.responses import StreamingResponse
 import uvicorn
 from fastapi import Request
@@ -43,6 +43,9 @@ async def chat(r: Request):
 
         async def chunks():
             parts = ["执行完成", text]
+            if data["model"] in ("fixture-east", "fixture-west"):
+                await asyncio.sleep(0.4 if data["model"] == "fixture-east" else 0.85)
+                parts = ["完成了", text.splitlines()[0]]
             if all(
                 item in text
                 for item in ("demo.py", "value = 1", "将 value 改为 2", "完整内容")

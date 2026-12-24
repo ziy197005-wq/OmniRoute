@@ -15,6 +15,7 @@ import {
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Projects, contents, Proposal } from "./workspace";
+import { duration, Feedback, Timeline } from "./Performance";
 import {
   Modal,
   Pick,
@@ -79,7 +80,7 @@ export function Chat({
 }: {
   state: State;
   chat: Conversation;
-  setChat: (x: Conversation) => void;
+  setChat: React.Dispatch<React.SetStateAction<Conversation>>;
   busy: boolean;
   lock: (x: boolean) => void;
   notice: (x: string) => void;
@@ -96,6 +97,7 @@ export function Chat({
     [current, live] = useState<Turn>(),
     [merging, merge] = useState(false);
   const input = useRef<HTMLInputElement>(null),
+    follow = useRef(true),
     area = useRef<HTMLDivElement>(null);
   const [directory, browse] = useState(false),
     [project, choose] = useState<Project>();
@@ -105,8 +107,9 @@ export function Chat({
   const s = state.settings,
     pool = state.agents.filter((a) => s.pool.includes(a.id));
   useEffect(() => {
-    if (area.current) area.current.scrollTop = area.current.scrollHeight;
-  }, [current, chat, merging]);
+    if (area.current && follow.current)
+      area.current.scrollTop = area.current.scrollHeight;
+  }, [current, chat.id, chat.turns.length, merging]);
   async function upload(f: File) {
     if (f.size > 5500000) return notice("请选择 5 MB 以内的文件");
     try {
@@ -194,11 +197,24 @@ export function Chat({
       if (!r.ok) throw Error((await r.json()).detail);
       let draft: Turn = {
         ...p,
+        tasks: p.tasks.map((t, i) =>
+          p.retry != null && p.retry !== i
+            ? t
+            : {
+                ...t,
+                agent: assigned[i],
+                status: "waiting",
+                startMs: null,
+                endMs: null,
+                output: "",
+              },
+        ),
         text: p.retry == null ? text : chat.turns.at(-1)!.text,
         filename: p.retry == null ? file.filename : "",
         summary: "",
         serial: decision === "serial",
       };
+      follow.current = true;
       live(draft);
       const stream = r.body!.pipeThrough(new TextDecoderStream()).getReader();
       let buffer = "",
@@ -279,7 +295,14 @@ export function Chat({
   }
   return (
     <div className={"chat " + (turns.length ? "" : "start")}>
-      <div className="scroll" ref={area}>
+      <div
+        className="scroll"
+        ref={area}
+        onScroll={(e) => {
+          const a = e.currentTarget;
+          follow.current = a.scrollHeight - a.scrollTop - a.clientHeight < 48;
+        }}
+      >
         <div className="thread">
           {!turns.length && (
             <div className="hello">
@@ -326,8 +349,14 @@ export function Chat({
                   <p>{t.reason}</p>
                 </details>
               )}
+              <Timeline turn={t} live={t === current} labels={statuses} />
               {t.tasks.map((x, i) => (
-                <div key={i} className={"result " + x.status}>
+                <div
+                  key={i}
+                  tabIndex={-1}
+                  id={"result-" + t.id + "-" + i}
+                  className={"result " + x.status}
+                >
                   <header>
                     <strong>
                       {x.title} ·{" "}
@@ -338,7 +367,7 @@ export function Chat({
                         <LoaderCircle className="spin" />
                       )}
                       {statuses[x.status] || "等待中"}{" "}
-                      {x.elapsed != null && x.elapsed + "s"}
+                      {x.elapsed != null && duration(x.elapsed * 1000)}
                       {t === current &&
                         t.mode === "multi" &&
                         ["running", "waiting"].includes(x.status) && (
@@ -361,7 +390,9 @@ export function Chat({
                   </header>
                   {x.source && (
                     <small>
-                      {x.agent !== x.recommended ? "已改派 · " : ""}
+                      {x.agent !== x.recommended
+                        ? "已改派 · 原推荐依据为 "
+                        : ""}
                       {x.source}
                     </small>
                   )}
@@ -394,6 +425,38 @@ export function Chat({
                     x.target != null && (
                       <Proposal key={t.id} task={x} project={t.project} />
                     )}
+                  {t !== current && x.status === "done" && x.execution && (
+                    <Feedback
+                      task={x}
+                      chat={chat.id}
+                      disabled={busy}
+                      notice={notice}
+                      onChange={(rating) => {
+                        setChat((prev) =>
+                          prev.id !== chat.id
+                            ? prev
+                            : {
+                                ...prev,
+                                turns: prev.turns.map((turn) =>
+                                  turn.id !== t.id
+                                    ? turn
+                                    : {
+                                        ...turn,
+                                        tasks: turn.tasks.map((task) =>
+                                          task.execution === x.execution
+                                            ? { ...task, rating }
+                                            : task,
+                                        ),
+                                      },
+                                ),
+                              },
+                        );
+                        refresh().catch(() =>
+                          notice("评价已保存，刷新后查看统计"),
+                        );
+                      }}
+                    />
+                  )}
                 </div>
               ))}
               {t.summary && (

@@ -6,9 +6,9 @@ import uuid
 
 import psutil
 
-from . import ollama, workspace
+from . import ollama, workspace, performance
 from .providers import Failure, call
-from .store import public, put
+from .store import public, put, all_items
 from .hardware import gpu_memory
 
 
@@ -94,22 +94,51 @@ def history(a, s, chat):
     )
 
 
-def distribute(tasks, models, s):
+def distribute(tasks, models, s, single=False):
+    strategy = s.singlePreference if single else s.distribution
+    stats = (
+        performance.profiles(models, all_items("log", 1000))
+        if strategy in performance.WEIGHTS
+        else {}
+    )
     assigned = {}
+    counts = {}
     for t in tasks:
         preferred = t["agent"]
         choices = t["choices"]
         source = "拆分模型推荐"
-        if s.distribution == "balanced":
+        if strategy in ("balanced", "providers") or stats:
             healthy = [
                 k for k in choices if models[k].get("health", {}).get("ok") is not False
             ]
             candidates = healthy or choices
-            preferred = min(
-                candidates, key=lambda k: (assigned.get(k, 0), k != preferred)
-            )
-            source = "优先分配给本轮任务较少的 Agent"
-        if s.distribution == "specialist":
+            if stats:
+                preferred, source = performance.rank(
+                    candidates, stats, strategy, assigned, preferred
+                )
+            elif strategy == "providers":
+                services = {k: performance.service(models[k]) for k in candidates}
+                preferred = min(
+                    candidates,
+                    key=lambda k: (
+                        counts.get(services[k], 0),
+                        assigned.get(k, 0),
+                        k != preferred,
+                    ),
+                )
+                service = services[preferred]
+                counts[service] = counts.get(service, 0) + 1
+                source = (
+                    "跨服务商均衡 · "
+                    + models[preferred]["provider"]
+                    + f" 第 {counts[service]} 项"
+                )
+            else:
+                preferred = min(
+                    candidates, key=lambda k: (assigned.get(k, 0), k != preferred)
+                )
+                source = "优先分配给本轮任务较少的 Agent"
+        if strategy == "specialist":
             rule = next((r for r in s.rules if r.type == t["type"]), None)
             if rule and rule.agent in choices:
                 preferred = rule.agent
@@ -280,6 +309,8 @@ type 可以为 simple、complex、code、vision（图片理解）、image（图�
     )[mode]
     if data.multi:
         distribute(tasks, models, s)
+    elif mode == "smart" and s.singlePreference != "planner":
+        distribute(tasks, models, s, single=True)
     if data.multi and s.merge:
         summary = role(models, s.summary or s.planner or s.router)
         if file and not summary["files"]:
@@ -291,7 +322,11 @@ type 可以为 simple、complex、code、vision（图片理解）、image（图�
         reason=reason,
         confirm=check or bool(data.project),
         project=data.project.model_dump() if data.project else None,
-        distribution=s.distribution if data.multi else None,
+        distribution=s.distribution
+        if data.multi
+        else s.singlePreference
+        if mode == "smart"
+        else None,
         chat=chat["id"],
         resources=await snapshot(tasks, models) if data.multi else None,
     )
@@ -321,7 +356,20 @@ async def execute(
         turn["id"] = previous["id"]
         turn["serial"] = previous["serial"]
 
+    # Retries extend the execution timeline without counting time spent waiting
+    # for the user to request a retry.
+    offset = max((t.get("endMs") or 0 for t in tasks), default=0) if previous else 0
+    epoch = time.monotonic()
+
+    def position():
+        return offset + round((time.monotonic() - epoch) * 1000)
+
     def update(i, **fields):
+        if fields.get("status") in ("done", "error", "cancelled"):
+            fields["endMs"] = position()
+            start = tasks[i].get("startMs")
+            if start is not None:
+                fields["elapsed"] = (fields["endMs"] - start) / 1000
         tasks[i].update(fields)
         send(dict(index=i, **fields))
 
@@ -329,7 +377,7 @@ async def execute(
         t = tasks[i]
         try:
             async with sem:
-                start = time.monotonic()
+                start = position()
                 extra = ""
                 if not multi and i:
                     extra = "\n已有阶段产物：\n" + "\n".join(
@@ -375,6 +423,8 @@ async def execute(
                         update(
                             i,
                             status="running",
+                            startMs=start,
+                            provider=a["provider"],
                             name=a["name"],
                             agent=id,
                             output="",
@@ -388,14 +438,21 @@ async def execute(
                         try:
                             prompt = history(a, s, context) + instruction
                             pic = data.picture if t["type"] == "vision" else ""
+                            execution = uuid.uuid4().hex
                             output = await call(
-                                a, prompt, "执行", s.timeout, chat["id"], pic, emit
+                                {**a, "_execution": execution},
+                                prompt,
+                                "执行",
+                                s.timeout,
+                                chat["id"],
+                                pic,
+                                emit,
                             )
                             update(
                                 i,
                                 status="done",
                                 output=output,
-                                elapsed=round(time.monotonic() - start, 2),
+                                execution=execution,
                             )
                             return
                         except Failure as e:
@@ -413,7 +470,20 @@ async def execute(
     for i, t in enumerate(tasks):
         if previous and i != p["retry"]:
             continue
-        update(i, status="waiting", output="", name=models[t["agent"]]["name"])
+        agent = models[t["agent"]]
+        update(
+            i,
+            status="waiting",
+            output="",
+            agent=t["agent"],
+            name=agent["name"],
+            provider=agent["provider"],
+            startMs=None,
+            endMs=None,
+            elapsed=None,
+            execution=None,
+            retried=bool(previous),
+        )
     try:
         if multi:
             for i, t in enumerate(tasks):
@@ -477,7 +547,7 @@ async def execute(
     finally:
         for t in tasks:
             if t["status"] in ("waiting", "running"):
-                t.update(status="cancelled", output="已停止")
+                t.update(status="cancelled", output="已停止", endMs=position())
         if previous:
             chat["turns"][-1] = turn
         else:

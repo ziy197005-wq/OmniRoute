@@ -92,8 +92,8 @@ class Connection(BaseModel):
     kind: Literal["chat", "vision", "image", "codex", "claude"] = "chat"
     history: bool = True
     files: bool = True
-    priceIn: float | None = Field(None, ge=0)
-    priceOut: float | None = Field(None, ge=0)
+    priceIn: float | None = Field(None, ge=0, allow_inf_nan=False)
+    priceOut: float | None = Field(None, ge=0, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def validate_endpoint(self):
@@ -155,8 +155,14 @@ def defaults():
     ]
 
 
+Preference = Literal["planner", "auto", "quality", "speed", "cost"]
+
+
 class Settings(BaseModel):
-    distribution: Literal["planner", "specialist", "balanced"] = "planner"
+    singlePreference: Preference = "planner"
+    distribution: Preference | Literal["specialist", "balanced", "providers"] = (
+        "planner"
+    )
     smart: bool = True
     pool: list[str] = Field(default_factory=list, max_length=100)
     router: str = ""
