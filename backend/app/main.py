@@ -1,0 +1,404 @@
+import asyncio
+import copy
+import hashlib
+import hmac
+import io
+import json
+import secrets
+import time
+import uuid
+
+from fastapi import FastAPI, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from pypdf import PdfReader
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from . import routing
+from .providers import Failure, call
+from .store import (
+    ROOT,
+    Connection,
+    Settings,
+    agents,
+    all_items,
+    get,
+    protect,
+    public,
+    put,
+    remove,
+    settings,
+    sql,
+)
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+app.add_middleware(
+    TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"]
+)
+secret = secrets.token_bytes(32)
+tickets = {}
+plans = {}
+running = {}
+busy = set()
+
+
+@app.middleware("http")
+async def guard(req: Request, next_call):
+    origin = req.headers.get("origin")
+    if req.url.path.startswith("/api/") and (
+        (origin and origin != f"{req.url.scheme}://{req.headers.get('host')}")
+        or req.headers.get("x-omniroute") != "1"
+    ):
+        return JSONResponse({"detail": "请使用本地 OmniRoute 页面"}, 403)
+    if int(req.headers.get("content-length") or 0) > 10_000_000:
+        return JSONResponse({"detail": "文件过大"}, 413)
+    res = await next_call(req)
+    res.headers["Cache-Control"] = "no-store"
+    res.headers["X-Frame-Options"] = "DENY"
+    res.headers["X-Content-Type-Options"] = "nosniff"
+    res.headers["Content-Security-Policy"] = (
+        "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"
+    )
+    return res
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid(_, e):
+    return JSONResponse(
+        {"detail": "配置格式不正确，请核对地址、模型、数字范围和必填项"}, 422
+    )
+
+
+@app.exception_handler(Failure)
+async def failed(_, e):
+    return JSONResponse({"detail": str(e)}, 400)
+
+
+def listing():
+    return [
+        dict(id=id, title=name)
+        for id, name in sql(
+            "select id,json_extract(body,'$.title') from items where kind='chat' order by ts desc,rowid desc"
+        )
+    ]
+
+
+@app.get("/api/state")
+def state():
+    return dict(
+        agents=[public(a) for a in agents().values()],
+        settings=settings(),
+        chats=listing(),
+        logs=all_items("log", 1000),
+    )
+
+
+@app.get("/api/resources")
+def resources():
+    return routing.resources()
+
+
+def digest(c):
+    return hmac.digest(secret, c.model_dump_json().encode(), hashlib.sha256)
+
+
+def clean(cache):
+    for k, v in list(cache.items()):
+        if v[0] < time.monotonic():
+            cache.pop(k, None)
+
+
+@app.post("/api/test")
+async def test(c: Connection):
+    clean(tickets)
+    await call(
+        c.model_dump(),
+        "Reply only OK" if c.kind != "image" else "A single blue dot on white",
+        "测试",
+        settings().timeout,
+    )
+    token = secrets.token_urlsafe()
+    tickets[token] = (time.monotonic() + 300, digest(c))
+    return dict(ticket=token)
+
+
+class Save(BaseModel):
+    connection: Connection
+    ticket: str
+
+
+@app.post("/api/agents")
+async def add(body: Save):
+    clean(tickets)
+    c = body.connection
+    proof = tickets.pop(body.ticket, None)
+    if not proof or not hmac.compare_digest(proof[1], digest(c)):
+        raise Failure("配置已变更或测试已过期，请重新测试连接")
+    if any(a["name"] == c.name for a in agents().values()):
+        raise Failure("名称已使用，请更换名称")
+    id = uuid.uuid4().hex
+    try:
+        cipher = protect(id, c.key)
+    except Exception:
+        raise Failure("系统凭据保护不可用，未保存密钥")
+    put("agent", id, {**c.model_dump(exclude={"key"}), "id": id, "cipher": cipher})
+    return dict(id=id)
+
+
+def validate(s):
+    all = agents()
+    if len(set(s.pool)) != len(s.pool) or any(k not in all for k in s.pool):
+        raise Failure("名单已变更，请重新编辑")
+    for name in ("router", "planner", "summary"):
+        id = getattr(s, name)
+        if id:
+            routing.role(all, id)
+    if s.smart and s.pool and not s.router:
+        raise Failure("请选择路由模型")
+    if s.merge and not (s.summary or s.planner or s.router):
+        raise Failure("请选择汇总模型")
+    if s.fallback and s.fallback not in s.pool:
+        raise Failure("请检查备用模型")
+    if sorted(r.type for r in s.rules if r.type != "custom") != sorted(
+        r.type for r in Settings().rules
+    ):
+        raise Failure("系统规则不完整")
+    for r in s.rules:
+        if r.type == "custom" and not r.words.strip():
+            raise Failure("请填写自定义关键词")
+        for id in [r.agent, r.backup]:
+            if id and (id not in s.pool or not routing.eligible(all[id], r.type)):
+                raise Failure("请检查规则中的执行模型")
+
+
+@app.post("/api/settings")
+async def save_settings(s: Settings):
+    validate(s)
+    put("settings", "global", s.model_dump())
+    return {"ok": True}
+
+
+@app.delete("/api/agents/{id}")
+async def delete_agent(id: str):
+    if busy:
+        raise Failure("请在任务结束后删除连接")
+    s = settings()
+    a = get("agent", id)
+    if a and a.get("cipher") == "keyring":
+        import keyring
+
+        keyring.delete_password("OmniRoute", id)
+    s.pool = [k for k in s.pool if k != id]
+    for n in ["router", "planner", "summary", "fallback"]:
+        if getattr(s, n) == id:
+            setattr(s, n, "")
+    for r in s.rules:
+        if r.agent == id:
+            r.agent = ""
+        if r.backup == id:
+            r.backup = ""
+    remove("agent", id)
+    put("settings", "global", s.model_dump())
+    plans.clear()
+    return {"ok": True}
+
+
+@app.post("/api/pdf")
+def extract(file: UploadFile):
+    try:
+        pdf = PdfReader(io.BytesIO(file.file.read(8_000_000)))
+        text = "\n".join(page.extract_text() for page in pdf.pages[:50])[:60000]
+        if text.strip():
+            return dict(text=text)
+    except Exception:
+        pass
+    raise Failure("无法提取文字，请使用非扫描、未加密的 PDF")
+
+
+@app.get("/api/chats/{id}")
+def chat(id: str):
+    item = get("chat", id)
+    if not item:
+        raise Failure("未找到会话")
+    return item
+
+
+class Rename(BaseModel):
+    title: str = Field(min_length=1, max_length=100)
+
+
+@app.patch("/api/chats/{id}")
+async def rename(id: str, b: Rename):
+    if id in busy:
+        raise Failure("请等待任务结束")
+    item = chat(id)
+    put("chat", id, {**item, "title": b.title})
+    return {"ok": True}
+
+
+@app.delete("/api/chats/{id}")
+async def delete(id: str):
+    if id in busy:
+        raise Failure("请等待任务结束")
+    remove("chat", id)
+    return {"ok": True}
+
+
+class Input(BaseModel):
+    text: str = Field(min_length=1, max_length=60000)
+    chat: str = ""
+    agent: str = ""
+    multi: bool = False
+    picture: str = Field(
+        default="",
+        max_length=7500000,
+        pattern=r"^(data:image/(png|jpeg|webp);base64,[\w+/=]+)?$",
+    )
+    document: str = Field(default="", max_length=60000)
+    filename: str = Field(default="", max_length=300)
+    retry: int | None = Field(default=None, ge=0)
+
+
+@app.post("/api/plan")
+async def plan(data: Input):
+    clean(plans)
+    s = settings()
+    models = agents()
+    item = (
+        chat(data.chat)
+        if data.chat
+        else dict(id=uuid.uuid4().hex, title=data.text[:26], turns=[])
+    )
+    if item["id"] in busy:
+        raise Failure("会话中已有任务正在执行")
+    if data.retry is not None:
+        turn = item["turns"][-1]
+        if (
+            turn["mode"] != "multi"
+            or turn["filename"]
+            or data.retry >= len(turn["tasks"])
+            or turn["tasks"][data.retry]["status"] == "done"
+        ):
+            raise Failure("请重新提交此任务")
+        data.text = turn["text"]
+        p = copy.deepcopy(turn)
+        p.update(
+            id=uuid.uuid4().hex,
+            chat=item["id"],
+            retry=data.retry,
+            confirm=True,
+            resources=None,
+        )
+        t = p["tasks"][data.retry]
+        t["choices"] = [
+            k for k in s.pool if k in models and routing.eligible(models[k], t["type"])
+        ]
+        if not t["choices"]:
+            raise Failure("无可用模型")
+        if t["agent"] not in t["choices"]:
+            t["agent"] = t["choices"][0]
+    else:
+        p = await routing.plan(s, models, data, item)
+    if len(plans) >= 24:
+        plans.pop(next(iter(plans)))
+    plans[p["id"]] = (time.monotonic() + 600, p, data, s, len(item["turns"]))
+    return p
+
+
+class Run(BaseModel):
+    id: str
+    agents: list[str]
+    decision: str = ""
+    remember: bool = False
+
+
+@app.post("/api/run")
+async def run(b: Run):
+    clean(plans)
+    if b.id not in plans:
+        raise Failure("计划已过期，请重新发送")
+    _, original, data, s, count = plans[b.id]
+    p = copy.deepcopy(original)
+    models = agents()
+    if s != settings():
+        raise Failure("设置已变更，请重新规划")
+    if len(b.agents) != len(p["tasks"]):
+        raise Failure("计划不完整")
+    for i, (id, t) in enumerate(zip(b.agents, p["tasks"])):
+        if data.retry is not None and data.retry != i:
+            continue
+        if id not in t["choices"] or id not in models or id not in s.pool:
+            raise Failure("模型未授权")
+        t["agent"] = id
+    if p["resources"] and b.decision not in ("parallel", "serial"):
+        r = await asyncio.to_thread(routing.resources)
+        if r["low"] or p["resources"]["low"]:
+            return JSONResponse({"resources": r if r["low"] else p["resources"]}, 409)
+    item = (
+        chat(data.chat)
+        if data.chat
+        else dict(id=p["chat"], title=data.text[:26], turns=[])
+    )
+    if (
+        len(item["turns"]) != count
+        or p["chat"] in busy
+        or not plans.pop(b.id, None)
+        or s != settings()
+    ):
+        raise Failure("会话或设置已更新，请重新发送")
+    if b.remember and p["mode"] == "rules":
+        for r in s.rules:
+            for t in p["tasks"]:
+                if r.type == t["type"] and r.title == t["title"]:
+                    r.agent = t["agent"]
+        put("settings", "global", s.model_dump())
+    queue = asyncio.Queue()
+    active = {}
+    busy.add(p["chat"])
+    prev = item["turns"][-1] if data.retry is not None else None
+
+    async def stream():
+        job = asyncio.create_task(
+            routing.execute(
+                p,
+                s,
+                models,
+                data,
+                item,
+                b.decision == "serial",
+                queue.put_nowait,
+                active,
+                prev,
+            )
+        )
+        running[b.id] = (job, active)
+        try:
+            while True:
+                event = await queue.get()
+                yield "data: " + json.dumps(event, ensure_ascii=False) + "\n\n"
+                if event.get("done"):
+                    break
+        finally:
+            job.cancel()
+            await asyncio.gather(job, return_exceptions=True)
+            busy.discard(p["chat"])
+            running.pop(b.id, None)
+
+    return StreamingResponse(stream(), media_type="text/event-stream")
+
+
+@app.post("/api/stop/{id}/{index}")
+async def stop(id: str, index: int):
+    if id in running:
+        job, active = running[id]
+        target = job if index == -1 else active.get(index)
+        if target:
+            target.cancel()
+    return {"ok": True}
+
+
+dist = ROOT / "frontend/dist"
+if dist.exists():
+    app.mount("/", StaticFiles(directory=dist, html=True), name="ui")
