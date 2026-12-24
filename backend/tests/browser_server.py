@@ -1,0 +1,54 @@
+"""Local development fixture. Uses an isolated DB and no remote provider."""
+
+import os, tempfile, json, re
+from fastapi.responses import StreamingResponse
+import uvicorn
+from fastapi import Request
+
+root = tempfile.TemporaryDirectory()
+os.environ["OMNI_HOME"] = root.name
+from backend.app.main import app
+from fastapi import FastAPI
+
+server = FastAPI()
+
+
+@server.post("/mock/v1/chat/completions")
+async def chat(r: Request):
+    data = await r.json()
+    text = data["messages"][0]["content"]
+    answer = "OK"
+    if "候选模型" in text:
+        id = re.search('"id": "([^"]+)"', text)[1]
+        answer = json.dumps(
+            dict(
+                reason="测试服务",
+                tasks=[
+                    dict(
+                        title="测试任务" + str(i + 1),
+                        instruction="子任务" + str(i + 1),
+                        agent=id,
+                        type="simple",
+                    )
+                    for i in range(2 if "拆解为" in text else 1)
+                ],
+            )
+        )
+    if data.get("stream"):
+
+        async def chunks():
+            for part in ["执行完成", text[-18:]]:
+                yield (
+                    "data: "
+                    + json.dumps(dict(choices=[dict(delta=dict(content=part))]))
+                    + "\n\n"
+                )
+            yield "data: [DONE]\n\n"
+
+        return StreamingResponse(chunks(), media_type="text/event-stream")
+    return dict(choices=[dict(message=dict(content=answer))])
+
+
+server.mount("/", app)
+if __name__ == "__main__":
+    uvicorn.run(server, host="127.0.0.1", port=18767, log_level="warning")

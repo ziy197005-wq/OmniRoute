@@ -1,0 +1,791 @@
+import { useState } from "react";
+import {
+  Plus,
+  Trash2,
+  Check,
+  LoaderCircle,
+  PencilLine,
+  FlaskConical,
+  ChevronRight,
+  ShieldCheck,
+  SlidersHorizontal,
+  Waypoints,
+  Workflow,
+  ChartNoAxesCombined,
+  Boxes,
+} from "lucide-react";
+import {
+  api,
+  Modal,
+  Pick,
+  Toggle,
+  Icon,
+  RouteArt,
+  Tick,
+  catalog,
+  kinds,
+  type Agent,
+  type Settings,
+  type State,
+  type Log,
+} from "./core";
+
+function Connect({
+  initial,
+  close,
+  added,
+}: {
+  initial: string;
+  close: () => void;
+  added: (id: string) => Promise<void>;
+}) {
+  const preset = (provider: string) => ({
+    provider,
+    kind: catalog[provider][2] || "chat",
+    url: catalog[provider][1],
+    model: "",
+    key: "",
+    name: provider === "自定义" ? "" : provider,
+    history: true,
+    files: true,
+    priceIn: null as number | null,
+    priceOut: null as number | null,
+  });
+  const [form, set] = useState(preset(initial)),
+    [ticket, proof] = useState(""),
+    [error, fail] = useState(""),
+    [busy, wait] = useState(false);
+  const cli = !!catalog[form.provider][2];
+  function change(fields: Partial<typeof form>) {
+    set({ ...form, ...fields });
+    proof("");
+    fail("");
+  }
+  async function submit(save: boolean) {
+    wait(true);
+    fail("");
+    try {
+      if (save) {
+        const { id } = await api("agents", { connection: form, ticket });
+        await added(id);
+      } else {
+        proof("");
+        const res = await api("test", form);
+        proof(res.ticket);
+      }
+    } catch (e) {
+      fail((e as Error).message);
+      proof("");
+    } finally {
+      wait(false);
+    }
+  }
+  return (
+    <Modal
+      title="添加 Agent"
+      close={() => {
+        if (!busy) close();
+      }}
+    >
+      <fieldset disabled={busy}>
+        <div className="split">
+          <label>
+            服务商
+            <select
+              value={form.provider}
+              onChange={(e) => change(preset(e.target.value))}
+            >
+              {Object.keys(catalog).map((k) => (
+                <option key={k}>{k}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            显示名称
+            <input
+              value={form.name}
+              placeholder="为这个 Agent 命名"
+              onChange={(e) => change({ name: e.target.value })}
+            />
+          </label>
+        </div>
+        {!cli && (
+          <>
+            <label>
+              服务地址 · Base URL
+              <input
+                value={form.url}
+                placeholder="https://api.example.com/v1"
+                onChange={(e) => change({ url: e.target.value.trim() })}
+              />
+            </label>
+            <label>
+              API Key
+              <input
+                autoComplete="new-password"
+                type="password"
+                placeholder="本机无鉴权服务可留空"
+                value={form.key}
+                onChange={(e) => change({ key: e.target.value.trim() })}
+              />
+            </label>
+          </>
+        )}
+        <div className="split">
+          <label>
+            模型 ID
+            <input
+              value={form.model}
+              placeholder={
+                cli ? "留空使用本机默认模型" : "填写服务商提供的模型 ID"
+              }
+              onChange={(e) => change({ model: e.target.value.trim() })}
+            />
+          </label>
+          {!cli && (
+            <label>
+              模型能力
+              <select
+                value={form.kind}
+                onChange={(e) => change({ kind: e.target.value })}
+              >
+                {["chat", "vision", "image"].map((x) => (
+                  <option key={x} value={x}>
+                    {kinds[x]}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
+        <details>
+          <summary>上下文权限与计费设置</summary>
+          <Toggle
+            label="允许接收历史对话"
+            on={form.history}
+            change={() => change({ history: !form.history })}
+          />
+          <Toggle
+            label="允许接收附件内容"
+            on={form.files}
+            change={() => change({ files: !form.files })}
+          />
+          <div className="split">
+            {(["priceIn", "priceOut"] as const).map((k) => (
+              <label key={k}>
+                {k === "priceIn" ? "输入" : "输出"}美元 / 百万 Token
+                <input
+                  type="number"
+                  min="0"
+                  placeholder="未知"
+                  value={form[k] ?? ""}
+                  onChange={(e) =>
+                    change({
+                      [k]: e.target.value === "" ? null : +e.target.value,
+                    })
+                  }
+                />
+              </label>
+            ))}
+          </div>
+        </details>
+        <small>
+          {cli
+            ? "使用本机 CLI 登录状态，在临时目录以受限模式执行。"
+            : "请核对服务地址。密钥仅通过系统凭据保护后保存。"}
+          测试会发起真实{form.kind === "image" ? "图片生成" : "模型"}
+          请求，可能产生费用。
+        </small>
+        {error && <div className="error">{error}</div>}
+        {ticket && (
+          <div className="success">
+            <Check />
+            连接成功，5 分钟内可保存
+          </div>
+        )}
+        <footer>
+          <button
+            onClick={() => submit(false)}
+            disabled={!form.name.trim() || (!cli && (!form.model || !form.url))}
+          >
+            {busy ? <LoaderCircle className="spin" /> : <FlaskConical />}
+            测试连接
+          </button>
+          <button
+            className="primary"
+            disabled={!ticket}
+            onClick={() => submit(true)}
+          >
+            保存 Agent
+          </button>
+        </footer>
+      </fieldset>
+    </Modal>
+  );
+}
+function Costs({ logs, chats }: { logs: Log[]; chats: State["chats"] }) {
+  const [name, filter] = useState(""),
+    [day, date] = useState(""),
+    [chat, byChat] = useState("");
+  const rows = logs.filter(
+    (l) =>
+      (!name || l.name === name) &&
+      (!chat || chat === l.chat) &&
+      (!day || new Date(l.at * 1000).toLocaleDateString("sv-SE") === day),
+  );
+  return (
+    <>
+      <div className="filters">
+        <select
+          aria-label="按模型筛选"
+          onChange={(e) => filter(e.target.value)}
+        >
+          <option value="">所有模型</option>
+          {Array.from(new Set(logs.map((l) => l.name))).map((x) => (
+            <option key={x}>{x}</option>
+          ))}
+        </select>
+        <select
+          aria-label="按会话筛选"
+          onChange={(e) => byChat(e.target.value)}
+        >
+          <option value="">所有会话</option>
+          {chats.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.title}
+            </option>
+          ))}
+        </select>
+        <input
+          aria-label="日期"
+          type="date"
+          onChange={(e) => date(e.target.value)}
+        />
+      </div>
+      <p>
+        最近 1,000 次记录中匹配 {rows.length} 次，成功{" "}
+        {rows.filter((l) => l.ok).length} 次。已知费用合计{" "}
+        {rows.some((l) => l.cost != null)
+          ? "$" + rows.reduce((n, l) => n + (l.cost || 0), 0).toFixed(6)
+          : "—"}
+      </p>
+      <div className="table">
+        <table>
+          <thead>
+            <tr>
+              {["时间", "Agent", "用途", "耗时", "输入 / 输出", "预估费用"].map(
+                (x) => (
+                  <th key={x}>{x}</th>
+                ),
+              )}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((l, i) => (
+              <tr key={i}>
+                <td>{new Date(l.at * 1000).toLocaleString()}</td>
+                <td>{l.name}</td>
+                <td>
+                  {l.role}
+                  {!l.ok && " · 失败"}
+                </td>
+                <td>{l.elapsed}s</td>
+                <td>
+                  {l.input ?? "—"} / {l.output ?? "—"}
+                </td>
+                <td>{l.cost == null ? "—" : "$" + l.cost.toFixed(6)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {!rows.length && <p>还没有匹配的调用记录。</p>}
+      <small>费用按填写的单价估算。服务未返回用量或未配置单价时显示 —。</small>
+    </>
+  );
+}
+const tabs = [
+  "路由策略",
+  "模型与 Agent",
+  "多任务设置",
+  "调用与费用",
+  "高级设置",
+];
+const icons = [
+  Waypoints,
+  Boxes,
+  Workflow,
+  ChartNoAxesCombined,
+  SlidersHorizontal,
+];
+export function Control({
+  state,
+  s,
+  patch,
+  refresh,
+  notice,
+  save,
+}: {
+  state: State;
+  s: Settings;
+  patch: (x: Partial<Settings>) => void;
+  refresh: () => Promise<State>;
+  notice: (x: string) => void;
+  save: () => void;
+}) {
+  const [tab, go] = useState(0),
+    [adding, add] = useState(""),
+    [editing, edit] = useState<string[] | null>(null);
+  const all = state.agents,
+    pool = all.filter((a) => s.pool.includes(a.id)),
+    text = all.filter((a) => a.kind !== "image");
+  const empty = !all.length;
+  function updatePool(ids: string[]) {
+    const keep = (k: string) => (ids.includes(k) ? k : "");
+    patch({
+      pool: ids,
+      fallback: keep(s.fallback),
+      rules: s.rules.map((r) => ({
+        ...r,
+        agent: keep(r.agent),
+        backup: keep(r.backup),
+      })),
+    });
+    edit(null);
+  }
+  async function added(id: string) {
+    const next = await refresh();
+    const agent = next.agents.find((a) => a.id === id)!;
+    patch({
+      pool: [...s.pool, id],
+      router: s.router || (agent.kind !== "image" ? id : ""),
+    });
+    add("");
+    go(0);
+    notice("已添加到调度名单，请保存配置");
+  }
+  async function remove(a: Agent) {
+    if (
+      !confirm(
+        "删除 " + a.name + " 的连接和凭据？仅移出调度名单请使用「编辑」。",
+      )
+    )
+      return;
+    try {
+      await api("agents/" + a.id, undefined, "DELETE");
+      const next = await refresh();
+      patch(next.settings);
+      notice("已删除连接，已重新载入保存的配置");
+    } catch (e) {
+      notice((e as Error).message);
+    }
+  }
+  const choose = (
+    key: "router" | "planner" | "summary" | "fallback",
+    title: string,
+    tip: string,
+    hint: string,
+  ) => (
+    <div className="row">
+      <div>
+        <strong>{title}</strong>
+        <small>{tip}</small>
+      </div>
+      {empty ? (
+        <button onClick={() => add("OpenAI")}>
+          <Plus />
+          接入模型
+        </button>
+      ) : (
+        <Pick
+          label={title}
+          list={key === "fallback" ? pool : text}
+          id={s[key]}
+          set={(v) => patch({ [key]: v })}
+          placeholder={hint}
+        />
+      )}
+    </div>
+  );
+  const num = (
+    key: "timeout" | "retries" | "history" | "concurrency" | "maximum",
+    title: string,
+    min: number,
+    max: number,
+  ) => (
+    <div className="row">
+      <label htmlFor={key}>
+        {title}
+        <small>
+          范围 {min} – {max}
+        </small>
+      </label>
+      <input
+        id={key}
+        type="number"
+        min={min}
+        max={max}
+        value={s[key]}
+        onChange={(e) => patch({ [key]: +e.target.value })}
+      />
+    </div>
+  );
+  const check = (key: "checkRule" | "checkMulti" | "checkSmart") => (
+    <Toggle
+      label="执行前确认"
+      desc="先展示任务计划，允许逐项修改执行模型"
+      on={s[key]}
+      change={() => patch({ [key]: !s[key] })}
+    />
+  );
+  const providers = (
+    <div className="providers">
+      {Object.keys(catalog)
+        .slice(0, tab === 0 ? 5 : 15)
+        .map((k) => (
+          <button key={k} onClick={() => add(k)}>
+            <Icon name={k} />
+            {k}
+          </button>
+        ))}
+      {tab === 0 && (
+        <button onClick={() => go(1)}>
+          更多
+          <ChevronRight />
+        </button>
+      )}
+    </div>
+  );
+  return (
+    <div className="control scroll">
+      <div className="content">
+        <header className="pageTitle">
+          <div>
+            <h1>路由控制</h1>
+            <p>管理模型连接，设置任务分配方式。</p>
+          </div>
+          <button className="primary" disabled={empty} onClick={save}>
+            <Check />
+            保存配置
+          </button>
+        </header>
+        <nav>
+          {tabs.map((x, i) => {
+            const I = icons[i];
+            return (
+              <button
+                key={x}
+                className={tab === i ? "active" : ""}
+                onClick={() => go(i)}
+              >
+                <I />
+                {x}
+              </button>
+            );
+          })}
+        </nav>
+        {tab === 0 && (
+          <>
+            <h3>路由模式</h3>
+            <div className="modes">
+              {[true, false].map((v) => (
+                <button
+                  key={String(v)}
+                  aria-pressed={s.smart === v}
+                  onClick={() => patch({ smart: v })}
+                >
+                  <span>
+                    <strong>
+                      <i className="radio" />
+                      {v ? "LLM 智能路由" : "本地规则路由"}
+                    </strong>
+                    <small>
+                      {v
+                        ? "由模型判断任务并选择 Agent"
+                        : "按预设规则匹配执行模型"}
+                    </small>
+                  </span>
+                  <RouteArt smart={v} />
+                </button>
+              ))}
+            </div>
+            {s.smart &&
+              choose(
+                "router",
+                "路由模型",
+                "负责分析任务并选择执行模型",
+                "选择路由模型",
+              )}
+            {check(s.smart ? "checkSmart" : "checkRule")}
+            <section>
+              <header>
+                <h3>
+                  允许参与调度的 Agent <em>{pool.length}</em>
+                </h3>
+                <button className="link" onClick={() => edit([...s.pool])}>
+                  <PencilLine />
+                  编辑
+                </button>
+              </header>
+              {pool.length ? (
+                <div className="pool">
+                  {pool.map((a) => (
+                    <button key={a.id} onClick={() => edit([...s.pool])}>
+                      <Icon name={a.provider} />
+                      {a.name}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="empty">
+                  {empty
+                    ? "先接入一个模型，测试通过后即可加入调度。"
+                    : "尚未选择执行模型，请编辑调度名单。"}
+                </div>
+              )}
+              {empty && providers}
+            </section>
+            {!s.smart && (
+              <section>
+                <header>
+                  <h3>任务规则</h3>
+                  <button
+                    className="link"
+                    onClick={() =>
+                      patch({
+                        rules: [
+                          ...s.rules,
+                          {
+                            title: "",
+                            agent: "",
+                            backup: "",
+                            type: "custom",
+                            words: "",
+                          },
+                        ],
+                      })
+                    }
+                  >
+                    <Plus />
+                    添加规则
+                  </button>
+                </header>
+                <small>
+                  关键词以逗号分隔。自定义规则优先，留空的执行模型按可用能力匹配。
+                </small>
+                {s.rules.map((r, i) => {
+                  const change = (x: Partial<typeof r>) =>
+                    patch({
+                      rules: s.rules.map((y, n) =>
+                        i === n ? { ...y, ...x } : y,
+                      ),
+                    });
+                  const avail = pool.filter((a) =>
+                    ["image", "vision"].includes(r.type)
+                      ? a.kind === r.type
+                      : a.kind !== "image",
+                  );
+                  return (
+                    <div className="rule" key={i}>
+                      <div>
+                        {r.type === "custom" ? (
+                          <input
+                            value={r.title}
+                            placeholder="任务类型"
+                            onChange={(e) => change({ title: e.target.value })}
+                          />
+                        ) : (
+                          <strong>{r.title}</strong>
+                        )}
+                        <input
+                          value={r.words}
+                          placeholder="关键词"
+                          aria-label={r.title + "关键词"}
+                          onChange={(e) => change({ words: e.target.value })}
+                        />
+                      </div>
+                      <Pick
+                        label={r.title + "执行模型"}
+                        list={avail}
+                        id={r.agent}
+                        set={(agent) => change({ agent })}
+                      />
+                      <Pick
+                        placeholder="备用模型"
+                        list={avail}
+                        id={r.backup}
+                        set={(backup) => change({ backup })}
+                      />
+                      {r.type === "custom" && (
+                        <button
+                          className="bare"
+                          aria-label="移除规则"
+                          onClick={() =>
+                            patch({ rules: s.rules.filter((x) => x !== r) })
+                          }
+                        >
+                          <Trash2 />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </section>
+            )}
+          </>
+        )}
+        {tab === 1 && (
+          <>
+            <header>
+              <h3>
+                已接入的 Agent <em>{all.length}</em>
+              </h3>
+              <button className="link" onClick={() => add("自定义")}>
+                <Plus />
+                添加 Agent
+              </button>
+            </header>
+            {all.map((a) => (
+              <div key={a.id} className="row">
+                <Icon name={a.provider} size={28} />
+                <div className="grow">
+                  <strong>{a.name}</strong>
+                  <small>
+                    {a.model || "本地默认"} · {kinds[a.kind]} ·{" "}
+                    {a.history ? "允许历史" : "无历史"} ·{" "}
+                    {a.files ? "允许附件" : "无附件"}
+                  </small>
+                </div>
+                <button
+                  className="bare"
+                  title="删除连接"
+                  onClick={() => remove(a)}
+                >
+                  <Trash2 />
+                </button>
+              </div>
+            ))}
+            {empty && (
+              <p>
+                暂无连接。选择下方服务商，或添加兼容 OpenAI 接口的自定义服务。
+              </p>
+            )}
+            <section>
+              <h3>快速接入</h3>
+              {providers}
+            </section>
+            <p className="hint">
+              <ShieldCheck />
+              连接需要测试通过后才能保存。密钥保存在本机。
+            </p>
+          </>
+        )}
+        {tab === 2 && (
+          <>
+            <h3>任务拆分与执行</h3>
+            {choose(
+              "planner",
+              "拆分模型",
+              "多任务始终使用 LLM 规划",
+              "跟随路由模型",
+            )}
+            {check("checkMulti")}
+            {num("concurrency", "最大并发数", 2, 16)}
+            {num("maximum", "最大子任务数", 2, 20)}
+            <p className="hint">
+              默认并行执行。CPU 或内存紧张时，你可以选择继续并行或改用串行。
+            </p>
+            <section>
+              <h3>结果展示</h3>
+              <Toggle
+                label="使用 LLM 汇总"
+                desc={
+                  s.merge
+                    ? "生成综合回答，同时保留原始结果"
+                    : "直接展示各子任务的原始结果"
+                }
+                on={s.merge}
+                change={() => patch({ merge: !s.merge })}
+              />
+              {s.merge &&
+                choose(
+                  "summary",
+                  "汇总模型",
+                  "接收已完成的子任务结果",
+                  "跟随拆分模型",
+                )}
+            </section>
+          </>
+        )}
+        {tab === 3 && <Costs logs={state.logs} chats={state.chats} />}
+        {tab === 4 && (
+          <>
+            <h3>调用策略</h3>
+            {num("timeout", "调用超时（秒）", 10, 900)}
+            {num("retries", "文本 API 失败重试次数", 0, 3)}
+            {choose(
+              "fallback",
+              "全局备用模型",
+              "普通文本执行失败后尝试同能力模型；指定模型不切换",
+              "不自动切换",
+            )}
+            <section>
+              <h3>数据与权限</h3>
+              {num("history", "共享最近对话轮数", 0, 30)}
+              <p>
+                仅向已授权的模型传递历史内容，设为 0
+                可关闭。调度器会读取任务描述，汇总模型会收到子任务结果。
+              </p>
+              <p>
+                本地 CLI 在独立临时目录执行。Codex 使用只读模式，Claude Code
+                关闭工具。当前版本不开放项目写入和命令授权。
+              </p>
+            </section>
+          </>
+        )}
+      </div>
+      {editing && (
+        <Modal title="编辑调度名单" close={() => edit(null)}>
+          <p>移出名单会清除对应的规则分配，连接仍保留在「模型与 Agent」。</p>
+          {all.map((a) => (
+            <button
+              key={a.id}
+              className="item"
+              aria-pressed={editing.includes(a.id)}
+              onClick={() =>
+                edit(
+                  editing.includes(a.id)
+                    ? editing.filter((x) => x !== a.id)
+                    : [...editing, a.id],
+                )
+              }
+            >
+              <Icon name={a.provider} />
+              <span className="grow">{a.name}</span>
+              <Tick on={editing.includes(a.id)} />
+            </button>
+          ))}
+          <button
+            className="link"
+            onClick={() => {
+              updatePool(editing);
+              add("自定义");
+            }}
+          >
+            <Plus />
+            接入新 Agent
+          </button>
+          <footer>
+            <button onClick={() => edit(null)}>取消</button>
+            <button className="primary" onClick={() => updatePool(editing)}>
+              应用名单
+            </button>
+          </footer>
+        </Modal>
+      )}
+      {adding && (
+        <Connect initial={adding} close={() => add("")} added={added} />
+      )}
+    </div>
+  );
+}
