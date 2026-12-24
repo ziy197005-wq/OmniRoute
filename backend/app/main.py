@@ -7,6 +7,7 @@ import json
 import secrets
 import time
 import uuid
+import httpx
 
 from fastapi import FastAPI, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
@@ -108,6 +109,29 @@ def clean(cache):
     for k, v in list(cache.items()):
         if v[0] < time.monotonic():
             cache.pop(k, None)
+
+
+@app.post("/api/models")
+async def discover(c: Connection):
+    if c.kind in ("codex", "claude"):
+        raise Failure("CLI 请使用本地模型名称")
+    headers = {"Authorization": "Bearer " + c.key} if c.key else {}
+    try:
+        async with httpx.AsyncClient(timeout=12.0, headers=headers) as client:
+            r = await client.get(c.url.rstrip("/") + "/models")
+            r.raise_for_status()
+            models = sorted(
+                {
+                    row["id"]
+                    for row in r.json()["data"]
+                    if isinstance(row.get("id"), str)
+                }
+            )
+            if models:
+                return {"models": models}
+    except (httpx.HTTPError, ValueError, KeyError, AttributeError, TypeError):
+        pass
+    raise Failure("未能读取模型列表，请核对地址和密钥，或手动填写模型 ID")
 
 
 @app.post("/api/test")
@@ -274,6 +298,8 @@ async def plan(data: Input):
     if item["id"] in busy:
         raise Failure("会话中已有任务正在执行")
     if data.retry is not None:
+        if not item["turns"]:
+            raise Failure("没有可重试的任务")
         turn = item["turns"][-1]
         if (
             turn["mode"] != "multi"

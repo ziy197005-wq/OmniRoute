@@ -66,6 +66,8 @@ def history(a, s, chat):
         return ""
     pairs = []
     for turn in chat["turns"][-s.history :]:
+        if turn.get("filename") and not a["files"]:
+            continue
         answer = turn.get("summary") or "\n".join(
             t["output"]
             for t in turn["tasks"]
@@ -97,7 +99,7 @@ async def plan(s, models, data, chat):
     reason = ""
 
     def add(kind, title, agent="", backup="", instruction=""):
-        needs = file and (mode == "multi" or not tasks)
+        needs = file
         choices = [k for k, a in pool.items() if eligible(a, kind, needs)]
         if not choices:
             raise Failure(
@@ -155,7 +157,7 @@ async def plan(s, models, data, chat):
 type 可以为 simple、complex、code、vision（图片理解）、image（图片生成），按能力和成本选择。不要执行用户任务。候选模型：
 """
             + json.dumps(candidates, ensure_ascii=False)
-            + f"\n附件：{data.filename or '无'}\n用户任务：{text}"
+            + f"\n附件：{'图片' if picture else '文档' if file else '无'}\n用户任务：{text}"
         )
         raw = await call(
             router, prompt, "拆分" if data.multi else "路由", s.timeout, chat["id"]
@@ -191,7 +193,9 @@ type 可以为 simple、complex、code、vision（图片理解）、image（图�
         multi=s.checkMulti, rules=s.checkRule, manual=False, smart=s.checkSmart
     )[mode]
     if data.multi and s.merge:
-        role(models, s.summary or s.planner or s.router)
+        summary = role(models, s.summary or s.planner or s.router)
+        if file and not summary["files"]:
+            raise Failure("汇总模型未授权接收附件相关内容，请更换汇总模型")
     return dict(
         id=uuid.uuid4().hex,
         mode=mode,
@@ -204,6 +208,8 @@ type 可以为 simple、complex、code、vision（图片理解）、image（图�
 
 
 async def execute(p, s, models, data, chat, serial, send, active, previous=None):
+    # Retrying a sibling must not expose any result from the current fan-out.
+    context = {"turns": chat["turns"][:-1]} if previous else chat
     tasks = p["tasks"]
     multi = p["mode"] == "multi"
     sem = asyncio.Semaphore(1 if serial else s.concurrency)
@@ -219,6 +225,7 @@ async def execute(p, s, models, data, chat, serial, send, active, previous=None)
     )
     if previous:
         turn["id"] = previous["id"]
+        turn["serial"] = previous["serial"]
 
     def update(i, **fields):
         tasks[i].update(fields)
@@ -267,7 +274,7 @@ async def execute(p, s, models, data, chat, serial, send, active, previous=None)
                             send(dict(index=i, delta=part))
 
                         try:
-                            prompt = history(a, s, chat) + instruction
+                            prompt = history(a, s, context) + instruction
                             pic = data.picture if t["type"] == "vision" else ""
                             output = await call(
                                 a, prompt, "执行", s.timeout, chat["id"], pic, emit

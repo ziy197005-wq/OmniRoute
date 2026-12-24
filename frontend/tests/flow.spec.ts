@@ -1,60 +1,72 @@
-import {test,expect} from '@playwright/test'
-test('连接、路由、会话、并行任务和名单编辑',async({page})=>{
- const errors:string[]=[]
- page.on('pageerror',err=>errors.push(err.message))
- await page.goto('/')
- const button=(name:string)=>page.getByRole('button',{name,exact:true})
- await expect(page.getByRole('heading',{name:'路由控制'})).toBeVisible()
- await page.screenshot({path:'test-results/route.png'})
- await button('切换主题').click()
- await page.setViewportSize({width:390,height:844})
- await page.reload()
- await expect(button('编辑')).toBeVisible()
- await page.screenshot({path:'test-results/small.png',fullPage:true})
- expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(390)
- await button('切换主题').click()
- await page.setViewportSize({width:1366,height:900})
- await page.reload()
- await button('编辑').click()
- await button('接入新 Agent').click()
- await page.getByLabel('显示名称').fill('测试模型')
- await page.getByLabel('服务地址').fill('http://127.0.0.1:18767/mock/v1')
- await page.getByLabel('模型 ID').fill('demo')
- await expect(button('保存 Agent')).toBeDisabled()
- await button('测试连接').click()
- await expect(button('保存 Agent')).toBeEnabled()
- await page.getByLabel('模型 ID').fill('changed')
- await expect(button('保存 Agent')).toBeDisabled()
- await button('测试连接').click()
- await button('保存 Agent').click()
- await button('保存配置').click()
- await expect(page.getByText('路由配置已保存')).toBeVisible()
- await button('对话').click()
- const send=async(text:string)=>{await page.getByLabel('输入任务').fill(text);await button('发送').click()}
- await send('介绍一下路由')
- await expect(page.getByText(/执行完成介绍一下路由/)).toBeVisible()
- await expect(button('发送')).toBeVisible()
- await button('多任务').click()
- await send('整理两组任务')
- await expect(page.getByRole('dialog')).toBeVisible()
- if(await button('继续并行').isVisible())await button('继续并行').click()
- else await button('确认并执行').click()
- await expect(page.getByRole('article').last().locator('.answer').last()).toHaveText(/执行完成[\s\S]*介绍一下路由\s*子任务2$/)
- await expect(button('发送')).toBeVisible()
- await button('路由控制').click()
- await page.getByText('本地规则路由',{exact:true}).click()
- await button('保存配置').click()
- await expect(page.getByText('路由配置已保存')).toBeVisible()
- await button('对话').click()
- await send('写文案')
- await expect(page.getByRole('dialog')).toBeVisible()
- await button('确认并执行').click()
- await expect(page.getByRole('article').last().locator('.answer')).toHaveText(/执行完成[\s\S]*写文案$/)
- await expect(button('发送')).toBeVisible()
- await button('路由控制').click()
- await button('编辑').click()
- await page.getByRole('dialog').getByText('测试模型').click()
- await button('应用名单').click()
- await expect(page.getByText(/尚未选择执行模型/)).toBeVisible()
- expect(errors).toEqual([])
-})
+import { test, expect } from "@playwright/test";
+test("连接、路由、会话、并行任务和名单编辑", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (err) => errors.push(err.message));
+  await page.goto("/");
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  await expect(page.getByRole("heading", { name: "路由控制" })).toBeVisible();
+  await page.screenshot({ path: "test-results/route.png" });
+  await button("切换主题").click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  await expect(button("编辑")).toBeVisible();
+  await page.screenshot({ path: "test-results/small.png", fullPage: true });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    390,
+  );
+  await button("切换主题").click();
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await page.reload();
+  await button("编辑").click();
+  await button("接入新 Agent").click();
+  await page.getByLabel("显示名称").fill("测试模型");
+  await page.getByLabel("服务地址").fill("http://127.0.0.1:18767/mock/v1");
+  await button("获取可用模型").click();
+  await page.getByRole("combobox", { name: "可用模型" }).selectOption("demo");
+  await expect(page.getByLabel("模型 ID")).toHaveValue("demo");
+  await expect(button("保存 Agent")).toBeDisabled();
+  await button("测试连接").click();
+  await expect(button("保存 Agent")).toBeEnabled();
+  await page.getByLabel("模型 ID").fill("changed");
+  await expect(button("保存 Agent")).toBeDisabled();
+  await button("测试连接").click();
+  await button("保存 Agent").click();
+  await button("保存配置").click();
+  await expect(page.getByText("路由配置已保存")).toBeVisible();
+  await button("对话").click();
+  const send = async (text: string) => {
+    await page.getByLabel("输入任务").fill(text);
+    await button("发送").click();
+  };
+  await send("介绍一下路由");
+  await expect(page.getByText(/执行完成介绍一下路由/)).toBeVisible();
+  await expect(button("发送")).toBeVisible();
+  await button("多任务").click();
+  await send("整理两组任务");
+  await expect(page.getByRole("dialog")).toBeVisible();
+  if (await button("继续并行").isVisible()) await button("继续并行").click();
+  else await button("确认并执行").click();
+  await expect(
+    page.getByRole("article").last().locator(".answer").last(),
+  ).toHaveText(/执行完成[\s\S]*介绍一下路由\s*子任务2$/);
+  await expect(button("发送")).toBeVisible();
+  await button("路由控制").click();
+  await page.getByText("本地规则路由", { exact: true }).click();
+  await button("保存配置").click();
+  await expect(page.getByText("路由配置已保存")).toBeVisible();
+  await button("对话").click();
+  await send("写文案");
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await button("确认并执行").click();
+  await expect(page.getByRole("article").last().locator(".answer")).toHaveText(
+    /执行完成[\s\S]*写文案$/,
+  );
+  await expect(button("发送")).toBeVisible();
+  await button("路由控制").click();
+  await button("编辑").click();
+  await page.getByRole("dialog").getByText("测试模型").click();
+  await button("应用名单").click();
+  await expect(page.getByText(/尚未选择执行模型/)).toBeVisible();
+  expect(errors).toEqual([]);
+});

@@ -157,7 +157,6 @@ button.item,
 button.side,
 .session button,
 nav button {
-  flex: none;
   background: transparent;
   border-color: transparent;
   padding: 7px;
@@ -397,6 +396,7 @@ nav {
   scrollbar-width: none;
 }
 nav button {
+  flex: none;
   padding: 13px 1px;
   border-radius: 0;
   border: 0;

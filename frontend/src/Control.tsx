@@ -56,7 +56,25 @@ function Connect({
     [error, fail] = useState(""),
     [busy, wait] = useState(false);
   const cli = !!catalog[form.provider][2];
+  const [models, list] = useState<string[]>([]);
+  async function discover() {
+    wait(true);
+    fail("");
+    try {
+      const result = await api("models", {
+        ...form,
+        name: form.name || form.provider,
+        model: form.model || "discovery",
+      });
+      list(result.models);
+    } catch (e) {
+      fail((e as Error).message);
+    } finally {
+      wait(false);
+    }
+  }
   function change(fields: Partial<typeof form>) {
+    if ("url" in fields || "key" in fields || "provider" in fields) list([]);
     set({ ...form, ...fields });
     proof("");
     fail("");
@@ -129,6 +147,23 @@ function Connect({
                 onChange={(e) => change({ key: e.target.value.trim() })}
               />
             </label>
+            <button type="button" disabled={!form.url} onClick={discover}>
+              获取可用模型
+            </button>
+            {models.length > 0 && (
+              <label>
+                可用模型
+                <select
+                  value={models.includes(form.model) ? form.model : ""}
+                  onChange={(e) => change({ model: e.target.value })}
+                >
+                  <option value="">从 {models.length} 个模型中选择</option>
+                  {models.map((id) => (
+                    <option key={id}>{id}</option>
+                  ))}
+                </select>
+              </label>
+            )}
           </>
         )}
         <div className="split">
@@ -367,7 +402,9 @@ export function Control({
   async function remove(a: Agent) {
     if (
       !confirm(
-        "删除 " + a.name + " 的连接和凭据？仅移出调度名单请使用「编辑」。",
+        "删除 " +
+          a.name +
+          " 的连接和凭据？这会重载配置，未保存的修改将丢失。仅移出调度名单请使用「编辑」。",
       )
     )
       return;

@@ -13,6 +13,11 @@ from fastapi import FastAPI
 server = FastAPI()
 
 
+@server.get("/mock/v1/models")
+def models():
+    return {"data": [{"id": "demo"}]}
+
+
 @server.post("/mock/v1/chat/completions")
 async def chat(r: Request):
     data = await r.json()
