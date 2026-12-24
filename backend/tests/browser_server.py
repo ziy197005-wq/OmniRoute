@@ -43,6 +43,10 @@ async def chat(r: Request):
 
         async def chunks():
             parts = ["执行完成", text]
+            if data["model"] == "fixture-queue":
+                await asyncio.sleep(0.5)
+                if "目标相对路径" in text:
+                    parts = [json.dumps({"src/a.py": "a = 2\n", "b.py": "b = 2\n"})]
             if data["model"] in ("fixture-east", "fixture-west"):
                 await asyncio.sleep(0.4 if data["model"] == "fixture-east" else 0.85)
                 parts = ["完成了", text.splitlines()[0]]

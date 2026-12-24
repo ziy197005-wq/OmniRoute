@@ -1367,6 +1367,121 @@ dialog:has(.changes) {
     gap: 4px;
   }
 }
+.workflowBar {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  width: min(790px, 92%);
+  margin: 6px auto 0;
+  flex-wrap: wrap;
+}
+.workflowBar > button.bare {
+  color: var(--muted);
+  gap: 6px;
+  padding: 6px 10px;
+  font-size: 13px;
+}
+.workflowBar > button.enqueue {
+  margin-left: auto;
+  color: var(--accent);
+}
+.workflowBar > button svg,
+.jobRow button svg {
+  width: 16px;
+  height: 16px;
+}
+.templateSave,
+.jobRow,
+.changeGroup label {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.templateSave {
+  margin: 16px 0;
+}
+.templateSave input,
+.fileFilter input {
+  flex: 1;
+  min-width: 0;
+}
+.templateEdit {
+  display: grid;
+  gap: 12px;
+  margin-top: 15px;
+}
+.templateEdit textarea {
+  min-height: 140px;
+  resize: vertical;
+  padding: 12px;
+}
+.jobRow {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.jobRow .jobText {
+  display: block;
+  text-align: left;
+  white-space: normal;
+  padding: 7px;
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.jobText small {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.queuedText {
+  max-height: 20dvh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.fileFilter button {
+  font-size: 13px;
+  padding: 6px 9px;
+}
+.fileList summary {
+  padding: 6px 8px;
+  background: var(--panel);
+  border-radius: 7px;
+  overflow-wrap: anywhere;
+}
+.fileList summary svg {
+  vertical-align: middle;
+  margin: 0 7px 3px 2px;
+  color: var(--accent);
+}
+.fileList details label {
+  margin-left: 18px;
+}
+.fileList details small {
+  font-family: Consolas, monospace;
+  font-size: 12px;
+}
+.changeGroup label {
+  overflow-wrap: anywhere;
+  margin: 15px 0 5px;
+}
+.changeGroup input {
+  accent-color: var(--accent);
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+@media (max-width: 620px) {
+  .workflowBar > button.bare {
+    padding: 5px;
+    font-size: 12px;
+    gap: 3px;
+  }
+  .meta {
+    flex-wrap: wrap;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: none !important;

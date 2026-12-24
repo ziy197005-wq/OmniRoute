@@ -14,8 +14,9 @@ import {
 } from "lucide-react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Projects, contents, Proposal } from "./workspace";
+import { Projects, contents, Proposal, targets } from "./workspace";
 import { duration, Feedback, Timeline } from "./Performance";
+import { Workflows, useQueue, type Job } from "./Workflows";
 import {
   Modal,
   Pick,
@@ -91,7 +92,7 @@ export function Chat({
     [agent, pick] = useState(""),
     [multi, toggle] = useState(false),
     [file, attach] = useState(blank),
-    [plan, show] = useState<Plan>(),
+    [plan, show] = useState<Plan & { queued?: Job }>(),
     [ids, select] = useState<string[]>([]),
     [remember, keep] = useState(false),
     [current, live] = useState<Turn>(),
@@ -102,10 +103,51 @@ export function Chat({
   const [directory, browse] = useState(false),
     [project, choose] = useState<Project>();
   const [grants, permit] = useState<number[][]>([]),
-    [writer, assign] = useState<number | null>(null),
+    [writers, assign] = useState<Record<number, number>>({}),
     [share, allow] = useState(false);
   const s = state.settings,
     pool = state.agents.filter((a) => s.pool.includes(a.id));
+  const queue = useQueue();
+  const [paused, pause] = useState(false);
+  const pending = useRef(false);
+  useEffect(() => {
+    if (
+      !queue.playing ||
+      queue.panel ||
+      busy ||
+      plan ||
+      pending.current ||
+      !queue.items.length
+    )
+      return;
+    const job = queue.items[0];
+    if (!pool.length || (job.agent && !pool.some((a) => a.id === job.agent))) {
+      queue.play(false);
+      notice("队列已暂停，请检查调度名单或移除失效任务");
+      return;
+    }
+    pending.current = true;
+    submit(undefined, job).finally(() => {
+      pending.current = false;
+    });
+  }, [queue.playing, queue.items, queue.panel, busy, plan]);
+  function cancelPlan() {
+    if (busy) return;
+    if (plan?.queued) queue.play(false);
+    show(undefined);
+  }
+  async function toggleDispatch() {
+    if (!current) return;
+    try {
+      const res = await api(
+        "dispatch/" + current.id + "/" + (paused ? "resume" : "pause"),
+        {},
+      );
+      pause(res.paused);
+    } catch (e) {
+      notice((e as Error).message);
+    }
+  }
   useEffect(() => {
     if (area.current && follow.current)
       area.current.scrollTop = area.current.scrollHeight;
@@ -138,22 +180,28 @@ export function Chat({
       notice((e as Error).message);
     }
   }
-  async function submit(retry?: number) {
-    if (busy || (!text.trim() && retry == null)) return;
+  async function submit(retry?: number, queued?: Job) {
+    if (busy || (!queued && !text.trim() && retry == null)) return;
     lock(true);
     keep(false);
     allow(false);
-    assign(null);
+    assign({});
     try {
-      const p: Plan = await api("plan", {
-        text: retry == null ? text.trim() : "重试",
-        chat: chat.id,
-        multi,
-        agent,
-        project: retry == null ? project : undefined,
-        ...(retry == null ? file : blank),
-        retry,
-      });
+      const p: Plan & { queued?: Job } = await api(
+        "plan",
+        queued
+          ? { text: queued.text, agent: queued.agent, multi: queued.multi }
+          : {
+              text: retry == null ? text.trim() : "重试",
+              chat: chat.id,
+              multi,
+              agent,
+              project: retry == null ? project : undefined,
+              ...(retry == null ? file : blank),
+              retry,
+            },
+      );
+      if (queued) p.queued = queued;
       const assigned = p.tasks.map((t) => t.agent);
       permit(p.tasks.map(() => []));
       if (p.confirm || p.resources?.low) {
@@ -162,20 +210,27 @@ export function Chat({
         lock(false);
       } else await run(p, assigned, "", false);
     } catch (e) {
+      if (queued) queue.play(false);
       notice((e as Error).message);
       lock(false);
     }
   }
   async function run(
-    p: Plan,
+    p: Plan & { queued?: Job },
     assigned: string[],
     decision = "",
     save = remember,
   ) {
     lock(true);
+    pause(false);
     try {
       const grant = p.project
-        ? { contents: await contents(p.project), grants, writer, merge: share }
+        ? {
+            contents: await contents(p.project),
+            grants,
+            writers: targets(p.project).map((i) => writers[i]),
+            merge: share,
+          }
         : undefined;
       show(undefined);
       const r = await fetch("/api/run", {
@@ -195,6 +250,8 @@ export function Chat({
         return;
       }
       if (!r.ok) throw Error((await r.json()).detail);
+      if (p.queued)
+        queue.update(queue.items.filter((row) => row.id !== p.queued!.id));
       let draft: Turn = {
         ...p,
         tasks: p.tasks.map((t, i) =>
@@ -209,8 +266,9 @@ export function Chat({
                 output: "",
               },
         ),
-        text: p.retry == null ? text : chat.turns.at(-1)!.text,
-        filename: p.retry == null ? file.filename : "",
+        text:
+          p.queued?.text ?? (p.retry == null ? text : chat.turns.at(-1)!.text),
+        filename: !p.queued && p.retry == null ? file.filename : "",
         summary: "",
         serial: decision === "serial",
       };
@@ -249,16 +307,25 @@ export function Chat({
         }
       }
       if (!finished) throw Error("连接中断，请从历史会话检查结果");
-      if (p.retry == null) {
+      if (p.retry == null && !p.queued) {
         write("");
         pick("");
         toggle(false);
         attach(blank);
         choose(undefined);
       }
-      setChat(await api("chats/" + p.chat));
+      const next: Conversation = await api("chats/" + p.chat);
+      setChat(next);
+      if (
+        p.queued &&
+        next.turns.at(-1)?.tasks.some((x) => x.status !== "done")
+      ) {
+        queue.play(false);
+        notice("队列任务未全部完成，请检查本轮结果");
+      }
       await refresh();
     } catch (e) {
+      if (p.queued) queue.play(false);
       show(undefined);
       notice((e as Error).message);
     } finally {
@@ -267,12 +334,20 @@ export function Chat({
       merge(false);
     }
   }
-  const stop = (index = -1) =>
-    current &&
-    api("stop/" + current.id + "/" + index, {}).catch((e) => notice(e.message));
+  const stop = (index = -1) => {
+    queue.play(false);
+    if (current)
+      api("stop/" + current.id + "/" + index, {}).catch((e) =>
+        notice(e.message),
+      );
+  };
   const turns = current
     ? [
-        ...(current.retry == null ? chat.turns : chat.turns.slice(0, -1)),
+        ...(current.chat !== chat.id
+          ? []
+          : current.retry == null
+            ? chat.turns
+            : chat.turns.slice(0, -1)),
         current,
       ]
     : chat.turns;
@@ -286,11 +361,10 @@ export function Chat({
       (plan.project.files.every((_, j) =>
         grants.some((row) => row.includes(j)),
       ) &&
-        (plan.project.target == null ||
-          (writer != null && grants[writer]?.includes(plan.project.target)))));
+        targets(plan.project).every((j) => grants[writers[j]]?.includes(j))));
   function resetFiles(count: number) {
     permit(Array.from({ length: count }, () => []));
-    assign(null);
+    assign({});
     allow(false);
   }
   return (
@@ -342,6 +416,17 @@ export function Chat({
                     t.tasks.filter((x) => x.status === "done").length +
                     " / " +
                     t.tasks.length}
+                {t === current &&
+                  t.tasks.length > 1 &&
+                  t.tasks.some((x) => x.status === "waiting") && (
+                    <button
+                      className="link"
+                      onClick={toggleDispatch}
+                      title="已发出的请求继续执行"
+                    >
+                      {paused ? "恢复派发" : "暂停派发"}
+                    </button>
+                  )}
               </div>
               {t.reason && (
                 <details>
@@ -419,12 +504,6 @@ export function Chat({
                   ) : (
                     <Answer text={x.output || ""} />
                   )}
-                  {t !== current &&
-                    x.status === "done" &&
-                    t.project &&
-                    x.target != null && (
-                      <Proposal key={t.id} task={x} project={t.project} />
-                    )}
                   {t !== current && x.status === "done" && x.execution && (
                     <Feedback
                       task={x}
@@ -459,6 +538,13 @@ export function Chat({
                   )}
                 </div>
               ))}
+              {t !== current &&
+                t.project &&
+                t.tasks.some(
+                  (x) => x.status === "done" && targets(x).length > 0,
+                ) && (
+                  <Proposal key={t.id} tasks={t.tasks} project={t.project} />
+                )}
               {t.summary && (
                 <>
                   <h3>汇总回答</h3>
@@ -476,13 +562,33 @@ export function Chat({
         </div>
       </div>
       {pool.length > 0 && (
+        <Workflows
+          queue={queue}
+          draft={{ text, agent, multi }}
+          busy={busy}
+          pool={pool}
+          notice={notice}
+          attached={!!project || !!file.filename}
+          fill={(d) => {
+            write(d.text);
+            pick(d.agent);
+            toggle(d.multi);
+          }}
+          clear={() => {
+            write("");
+            pick("");
+            toggle(false);
+          }}
+        />
+      )}
+      {pool.length > 0 && (
         <div className="compose">
           {project && (
             <div className="pickedProject">
               <button disabled={busy} onClick={() => browse(true)}>
                 <FolderOpen />
                 {project.name} · {project.files.length} 个文件 ·{" "}
-                {project.target == null ? "只读" : "生成修改建议"}
+                {!targets(project).length ? "只读" : "生成修改建议"}
               </button>
               <button
                 disabled={busy}
@@ -608,10 +714,11 @@ export function Chat({
       {plan && (
         <Modal
           title={plan.retry != null ? "重试子任务" : "确认任务分配"}
-          close={() => {
-            if (!busy) show(undefined);
-          }}
+          close={cancelPlan}
         >
+          {plan.queued && (
+            <p className="queuedText">队列任务 · {plan.queued.text}</p>
+          )}
           <p>
             {modes[plan.mode]}
             {plan.mode === "multi" && plan.retry == null
@@ -622,8 +729,8 @@ export function Chat({
           {plan.project && (
             <p className="hint">
               仅勾选的文件会交给对应的执行者。本次关闭备用模型，回答会保存在本机会话中。
-              {plan.project.target != null
-                ? "请指定一项任务生成修改建议。"
+              {targets(plan.project).length
+                ? "请为每个修改目标指定一项负责的任务。"
                 : ""}
             </p>
           )}
@@ -652,7 +759,11 @@ export function Chat({
                     set={(v) => {
                       select(ids.map((id, j) => (i === j ? v : id)));
                       permit(grants.map((g, j) => (j === i ? [] : g)));
-                      if (writer === i) assign(null);
+                      assign(
+                        Object.fromEntries(
+                          Object.entries(writers).filter(([, v]) => v !== i),
+                        ),
+                      );
                     }}
                   />
                 </div>
@@ -674,30 +785,28 @@ export function Chat({
                                       : g.filter((n) => n !== j),
                                 ),
                               );
-                              if (
-                                !e.target.checked &&
-                                writer === i &&
-                                plan.project?.target === j
-                              )
-                                assign(null);
+                              if (!e.target.checked && writers[j] === i) {
+                                const next = { ...writers };
+                                delete next[j];
+                                assign(next);
+                              }
                             }}
                           />
                           {f.path}
                         </label>
                       ))}
-                      {plan.project.target != null && (
-                        <label>
+                      {targets(plan.project).map((j) => (
+                        <label key={j}>
                           <input
                             type="radio"
-                            name="writer"
-                            checked={writer === i}
-                            disabled={!grants[i]?.includes(plan.project.target)}
-                            onChange={() => assign(i)}
+                            name={"writer-" + j}
+                            checked={writers[j] === i}
+                            disabled={!grants[i]?.includes(j)}
+                            onChange={() => assign({ ...writers, [j]: i })}
                           />
-                          为 {plan.project.files[plan.project.target].path}{" "}
-                          生成修改建议
+                          为 {plan.project!.files[j].path} 生成修改建议
                         </label>
-                      )}
+                      ))}
                     </div>
                   ) : (
                     <small>此模型未授权读取文件，仍可执行纯文本任务。</small>
@@ -707,7 +816,7 @@ export function Chat({
           )}
           {plan.project && !valid && (
             <small>
-              每个文件至少分给一个任务。若需要改代码，请指定修改任务。
+              每个文件至少分给一个任务。若需要改代码，请分别指定修改任务。
             </small>
           )}
           {plan.project && plan.mode === "multi" && s.merge && (
@@ -743,7 +852,7 @@ export function Chat({
             </div>
           )}
           <footer>
-            <button className="bare" onClick={() => show(undefined)}>
+            <button className="bare" onClick={cancelPlan}>
               取消
             </button>
             {res?.low ? (

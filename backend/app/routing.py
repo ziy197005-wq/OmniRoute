@@ -333,7 +333,7 @@ type 可以为 simple、complex、code、vision（图片理解）、image（图�
 
 
 async def execute(
-    p, s, models, data, chat, serial, send, active, previous=None, grant=None
+    p, s, models, data, chat, serial, send, active, previous=None, grant=None, gate=None
 ):
     # Retrying a sibling must not expose any result from the current fan-out.
     context = {"turns": chat["turns"][:-1]} if previous else chat
@@ -377,6 +377,8 @@ async def execute(
         t = tasks[i]
         try:
             async with sem:
+                if gate is not None:
+                    await gate.wait()
                 start = position()
                 extra = ""
                 if not multi and i:
@@ -393,7 +395,7 @@ async def execute(
                 if (multi or not i) and data.document:
                     instruction += "\n附件内容：\n" + data.document
                 if data.project:
-                    if "target" in t:
+                    if t.get("targets"):
                         instruction = (
                             "这是纯文本改写任务。请根据下面的要求，在回复中给出改写后的完整文本。"
                             "输入已完整提供，只需回复文本，无需操作磁盘。\n改写要求："
@@ -412,7 +414,21 @@ async def execute(
                 error = ""
                 for id in options:
                     a = models[id]
-                    if "target" in t and ollama.native(a):
+                    if len(t.get("targets", [])) > 1 and ollama.native(a):
+                        fields = {
+                            data.project.files[j].path: {"type": "string"}
+                            for j in t["targets"]
+                        }
+                        a = {
+                            **a,
+                            "_schema": {
+                                "type": "object",
+                                "properties": fields,
+                                "required": list(fields),
+                                "additionalProperties": False,
+                            },
+                        }
+                    elif "target" in t and ollama.native(a):
                         a = {
                             **a,
                             "_system": "你是文件编辑器。只返回一个 Markdown 代码块，内含修改后的完整文件原文。保留未修改的内容，不附解释。",

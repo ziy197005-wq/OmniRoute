@@ -114,6 +114,7 @@ export type Task = {
   recommended?: string;
   grants?: number[];
   target?: number;
+  targets?: number[];
   title: string;
   instruction: string;
   type: string;
@@ -136,6 +137,7 @@ export type Project = {
   name: string;
   files: { path: string; digest: string }[];
   target: number | null;
+  targets?: number[];
 };
 export type Plan = {
   project?: Project;

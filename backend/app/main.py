@@ -424,6 +424,11 @@ def compare(body: workspace.Comparison):
     return workspace.compare(body)
 
 
+@app.post("/api/compare-batch")
+def compare_batch(body: workspace.BatchComparison):
+    return workspace.batch_compare(body)
+
+
 @app.post("/api/plan")
 async def plan(data: Input):
     clean(plans)
@@ -536,6 +541,8 @@ async def run(b: Run):
         put("settings", "global", s.model_dump())
     queue = asyncio.Queue()
     active = {}
+    gate = asyncio.Event()
+    gate.set()
     busy.add(p["chat"])
     prev = item["turns"][-1] if data.retry is not None else None
 
@@ -552,9 +559,10 @@ async def run(b: Run):
                 active,
                 prev,
                 b.grant,
+                gate,
             )
         )
-        running[b.id] = (job, active)
+        running[b.id] = (job, active, gate)
         try:
             while True:
                 event = await queue.get()
@@ -573,11 +581,23 @@ async def run(b: Run):
 @app.post("/api/stop/{id}/{index}")
 async def stop(id: str, index: int):
     if id in running:
-        job, active = running[id]
+        job, active, _ = running[id]
         target = job if index == -1 else active.get(index)
         if target:
             target.cancel()
     return {"ok": True}
+
+
+@app.post("/api/dispatch/{id}/{action}")
+async def dispatch(id: str, action: str):
+    if id not in running or action not in ("pause", "resume"):
+        raise Failure("任务已结束或操作无效")
+    gate = running[id][2]
+    if action == "pause":
+        gate.clear()
+    else:
+        gate.set()
+    return {"paused": not gate.is_set()}
 
 
 dist = ROOT / "frontend/dist"

@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   FolderOpen,
   FolderPlus,
@@ -9,6 +9,14 @@ import {
   Search,
 } from "lucide-react";
 import { api, Modal, type Project, type Task } from "./core";
+
+export function targets(item: { targets?: number[]; target?: number | null }) {
+  return item.targets?.length
+    ? item.targets
+    : item.target == null
+      ? []
+      : [item.target];
+}
 
 type Directory = FileSystemDirectoryHandle & {
   values(): AsyncIterableIterator<FileSystemHandle>;
@@ -131,8 +139,80 @@ export function Projects({
     [busy, wait] = useState(false),
     [filter, search] = useState(""),
     [checked, check] = useState<string[]>([]),
-    [target, edit] = useState(""),
+    [editable, edit] = useState<string[]>([]),
+    [hits, results] = useState<Map<string, string>>(),
+    [searching, scanning] = useState(false),
+    [report, note] = useState(""),
     [limited, limit] = useState(false);
+  const sequence = useRef(0);
+  useEffect(
+    () => () => {
+      sequence.current++;
+    },
+    [],
+  );
+  function resetSearch(value = "") {
+    sequence.current++;
+    search(value);
+    results(undefined);
+    scanning(false);
+    note("");
+  }
+  async function searchText() {
+    if (!active || !filter.trim()) return;
+    const token = ++sequence.current;
+    const term = filter.trim().toLowerCase();
+    const matches = new Map<string, string>();
+    scanning(true);
+    note("");
+    let scanned = 0,
+      bytes = 0;
+    for (const path of files) {
+      if (token !== sequence.current) return;
+      if (bytes >= 12000000) break;
+      try {
+        const file = await (await fileAt(active.root, path)).getFile();
+        if (file.size > 60000 || file.size + bytes > 12000000) continue;
+        bytes += file.size;
+        const body = new TextDecoder("utf-8", { fatal: true }).decode(
+          await file.arrayBuffer(),
+        );
+        if (body.includes("\0")) continue;
+        scanned++;
+        const lines = body.split(/\r?\n/);
+        const index = lines.findIndex((line) =>
+          line.toLowerCase().includes(term),
+        );
+        if (index !== -1) {
+          const line = lines[index],
+            start = Math.max(0, line.toLowerCase().indexOf(term) - 24);
+          matches.set(
+            path,
+            "第 " +
+              (index + 1) +
+              " 行 · " +
+              (start ? "…" : "") +
+              line.slice(start, start + 100),
+          );
+        }
+      } catch {
+        continue;
+      }
+    }
+    if (token !== sequence.current) return;
+    results(matches);
+    scanning(false);
+    note(
+      "已在本机检索 " +
+        scanned +
+        " 个文件，命中 " +
+        matches.size +
+        " 个。" +
+        (files.length > scanned
+          ? "跳过 " + (files.length - scanned) + " 个超限或不可读取的文件。"
+          : ""),
+    );
+  }
   useEffect(() => {
     bookmarks()
       .then(setRoots)
@@ -186,7 +266,7 @@ export function Projects({
       await walk(entry.root);
       list(next.sort());
       activate(entry);
-      search("");
+      resetSearch();
       const same = initial?.id === entry.id;
       check(
         same
@@ -194,11 +274,11 @@ export function Projects({
           : [],
       );
       edit(
-        same &&
-          initial.target != null &&
-          next.includes(initial.files[initial.target].path)
-          ? initial.files[initial.target].path
-          : "",
+        same
+          ? targets(initial)
+              .map((i) => initial.files[i].path)
+              .filter((p) => next.includes(p))
+          : [],
       );
     } catch (e) {
       fail(message(e));
@@ -224,7 +304,10 @@ export function Projects({
         name: active.root.name,
         id: active.id,
         files: chosen,
-        target: target ? checked.indexOf(target) : null,
+        target: null,
+        targets: checked
+          .map((_, i) => i)
+          .filter((i) => editable.includes(checked[i])),
       });
       close();
     } catch (e) {
@@ -232,6 +315,18 @@ export function Projects({
     } finally {
       wait(false);
     }
+  }
+  const folders = new Map<string, string[]>();
+  for (const path of files) {
+    if (
+      hits
+        ? !hits.has(path)
+        : !path.toLowerCase().includes(filter.trim().toLowerCase())
+    )
+      continue;
+    const folder = path.slice(0, path.lastIndexOf("/") + 1) || "根目录";
+    if (!folders.has(folder)) folders.set(folder, []);
+    folders.get(folder)!.push(path);
   }
   return (
     <Modal title={active ? active.root.name : "本地工作空间"} close={close}>
@@ -285,35 +380,63 @@ export function Projects({
             <input
               placeholder="搜索文件或路径"
               value={filter}
-              onChange={(e) => search(e.target.value)}
+              onChange={(e) => resetSearch(e.target.value)}
             />
+            <button
+              disabled={!filter.trim()}
+              onClick={() =>
+                searching || hits ? resetSearch(filter) : searchText()
+              }
+            >
+              {searching ? "停止检索" : hits ? "按路径筛选" : "搜索正文"}
+            </button>
           </div>
+          <small>
+            {report ||
+              (searching
+                ? "正在本机检索…"
+                : "共 " +
+                  files.length +
+                  " 个可选文件。正文检索仅在本机进行，单文件上限 60 KB，合计 12 MB。")}
+          </small>
           <div className="fileList">
-            {files
-              .filter((x) => x.toLowerCase().includes(filter.toLowerCase()))
-              .map((path) => (
-                <label key={path}>
-                  {select && (
-                    <input
-                      type="checkbox"
-                      checked={checked.includes(path)}
-                      disabled={
-                        busy || (checked.length >= 8 && !checked.includes(path))
-                      }
-                      onChange={(e) => {
-                        check(
-                          e.target.checked
-                            ? [...checked, path]
-                            : checked.filter((p) => p !== path),
-                        );
-                        if (target === path) edit("");
-                      }}
-                    />
-                  )}
-                  <span>{path}</span>
-                </label>
-              ))}
+            {Array.from(folders).map(([folder, items]) => (
+              <details open key={folder + filter + !!hits}>
+                <summary>
+                  <FolderOpen size={15} />
+                  {folder} · {items.length}
+                </summary>
+                {items.map((path) => (
+                  <label key={path}>
+                    {select && (
+                      <input
+                        type="checkbox"
+                        checked={checked.includes(path)}
+                        disabled={
+                          busy ||
+                          (checked.length >= 8 && !checked.includes(path))
+                        }
+                        onChange={(e) => {
+                          check(
+                            e.target.checked
+                              ? [...checked, path]
+                              : checked.filter((p) => p !== path),
+                          );
+                          if (!e.target.checked)
+                            edit(editable.filter((p) => p !== path));
+                        }}
+                      />
+                    )}
+                    <span>
+                      {path.split("/").at(-1)}
+                      {hits && <small>{hits.get(path)}</small>}
+                    </span>
+                  </label>
+                ))}
+              </details>
+            ))}
             {!files.length && <p>未找到支持的源代码或文本文件。</p>}
+            {!!files.length && !folders.size && <p>没有匹配的文件。</p>}
           </div>
           {limited && (
             <small>目录较大，仅列出部分文件。可添加更具体的子目录。</small>
@@ -324,15 +447,44 @@ export function Projects({
                 已选 {checked.length} / 8 · UTF-8 文本合计最多 60,000
                 字节。请排除密钥和私人数据。
               </small>
-              <label className="target">
-                允许提出修改的文件
-                <select value={target} onChange={(e) => edit(e.target.value)}>
-                  <option value="">只读分析</option>
-                  {checked.map((p) => (
-                    <option key={p}>{p}</option>
+              {checked.length <= 1 ? (
+                <label className="target">
+                  允许提出修改的文件
+                  <select
+                    value={editable[0] || ""}
+                    onChange={(e) =>
+                      edit(e.target.value ? [e.target.value] : [])
+                    }
+                  >
+                    <option value="">只读分析</option>
+                    {checked.map((p) => (
+                      <option key={p}>{p}</option>
+                    ))}
+                  </select>
+                </label>
+              ) : (
+                <div className="grants target">
+                  <strong>允许提出修改的文件</strong>
+                  <small>未勾选的文件保持只读。</small>
+                  {checked.map((path) => (
+                    <label key={path}>
+                      <input
+                        type="checkbox"
+                        aria-label={"允许修改 " + path}
+                        checked={editable.includes(path)}
+                        onChange={(e) =>
+                          edit(
+                            e.target.checked
+                              ? [...editable, path]
+                              : editable.filter((p) => p !== path),
+                          )
+                        }
+                      />
+                      {path}
+                    </label>
                   ))}
-                </select>
-              </label>
+                </div>
+              )}
               <small>建议需预览差异并再次确认，模型没有直接写入权限。</small>
             </>
           ) : (
@@ -347,6 +499,7 @@ export function Projects({
           <button
             onClick={() => {
               activate(undefined);
+              resetSearch();
               fail("");
             }}
           >
@@ -371,82 +524,149 @@ export function Projects({
 }
 
 type Preview = {
+  path: string;
   handle: FileSystemFileHandle;
   before: string;
   after: string;
   bom: boolean;
   lines: string[];
 };
-export function Proposal({ project, task }: { project: Project; task: Task }) {
-  const f = project.files[task.target!];
-  const [data, show] = useState<Preview>(),
-    [saved, applied] = useState<Preview>(),
+type Diff = { content: string; lines: string[] };
+
+async function loadPreviews(project: Project, tasks: Task[]) {
+  const { root } = await find(project);
+  await authorize(root as Access, "read");
+  const changes: Preview[] = [];
+  const seen = new Set<number>();
+  for (const task of tasks) {
+    if (task.status !== "done" || !targets(task).length) continue;
+    const input = [];
+    for (const i of targets(task)) {
+      if (
+        !targets(project).includes(i) ||
+        !task.grants?.includes(i) ||
+        seen.has(i)
+      )
+        throw Error("修改目标不在授权范围内或重复出现");
+      seen.add(i);
+      const file = project.files[i],
+        handle = await fileAt(root, file.path);
+      const src = await snapshot(handle);
+      if (src.digest !== file.digest)
+        throw Error(file.path + " 原文件已变化，不能应用旧建议");
+      input.push({ path: file.path, handle, bom: src.bom, before: src.text });
+    }
+    const diffs: Record<string, Diff | null> =
+      input.length === 1
+        ? {
+            [input[0].path]: await api("compare", {
+              before: input[0].before,
+              answer: task.output,
+            }),
+          }
+        : await api("compare-batch", {
+            originals: Object.fromEntries(input.map((x) => [x.path, x.before])),
+            answer: task.output,
+          });
+    for (const item of input) {
+      const diff = diffs[item.path];
+      if (diff)
+        changes.push({ ...item, after: diff.content, lines: diff.lines });
+    }
+  }
+  if (!changes.length) throw Error("文件内容没有变化");
+  return changes;
+}
+
+export function Proposal({
+  project,
+  tasks,
+}: {
+  project: Project;
+  tasks: Task[];
+}) {
+  const [data, show] = useState<Preview[]>(),
+    [saved, applied] = useState<Preview[]>([]),
+    [checked, select] = useState<string[]>([]),
     [busy, wait] = useState(false),
     [error, fail] = useState("");
   async function preview() {
     wait(true);
     fail("");
     try {
-      const { root } = await find(project);
-      await authorize(root as Access, "read");
-      const handle = await fileAt(root, f.path);
-      const src = await snapshot(handle);
-      if (src.digest !== f.digest) throw Error("原文件已变化，不能应用旧建议");
-      const diff = await api("compare", {
-        before: src.text,
-        answer: task.output,
-      });
-      show({
-        handle,
-        before: src.text,
-        after: diff.content,
-        bom: src.bom,
-        lines: diff.lines,
-      });
+      const list = await loadPreviews(project, tasks);
+      select(list.map((x) => x.path));
+      show(list);
     } catch (e) {
       fail(message(e));
     } finally {
       wait(false);
     }
   }
-  async function commit(p: Preview, undo: boolean) {
+  async function commit(files: Preview[], undo: boolean) {
+    if (!files.length || busy) return;
     wait(true);
     fail("");
+    const staged: { item: Preview; stream: FileSystemWritableFileStream }[] =
+      [];
+    const completed: Preview[] = [];
+    async function verify(item: Preview, root: Directory) {
+      if (!(await item.handle.isSameEntry(await fileAt(root, item.path))))
+        throw Error(item.path + " 已移动");
+      const now = await snapshot(item.handle, undo ? 120003 : 60000);
+      if (
+        now.text !== (undo ? item.after : item.before) ||
+        now.bom !== item.bom
+      )
+        throw Error(item.path + " 原文件已变化，未覆盖磁盘内容");
+    }
     try {
-      await authorize(p.handle as Access, "readwrite");
       const { root } = await find(project);
-      if (!(await p.handle.isSameEntry(await fileAt(root, f.path))))
-        throw Error("文件已移动，未写入");
-      const stream = await p.handle.createWritable({
-        mode: "exclusive",
-      } as FileSystemCreateWritableOptions);
-      try {
-        const now = await snapshot(p.handle, undo ? 120003 : 60000);
-        if (now.text !== (undo ? p.after : p.before) || now.bom !== p.bom)
-          throw Error("原文件已变化，未覆盖磁盘内容");
+      await authorize(root as Access, "readwrite");
+      // Stage every selected file first. Browsers commit each stream separately.
+      for (const item of files) {
+        const stream = await item.handle.createWritable({
+          mode: "exclusive",
+        } as FileSystemCreateWritableOptions);
+        staged.push({ item, stream });
+        await verify(item, root);
         await stream.write(
-          (p.bom ? "\ufeff" : "") + (undo ? p.before : p.after),
+          (item.bom ? "\ufeff" : "") + (undo ? item.before : item.after),
         );
-        await stream.close();
-      } catch (e) {
-        await stream.abort().catch(() => {});
-        throw e;
       }
-      applied(undo ? undefined : p);
+      for (const { item, stream } of staged) {
+        await verify(item, root);
+        await stream.close();
+        completed.push(item);
+      }
+      applied(undo ? [] : files);
       show(undefined);
     } catch (e) {
-      fail(message(e));
+      await Promise.allSettled(
+        staged.slice(completed.length).map((x) => x.stream.abort()),
+      );
+      if (completed.length) {
+        applied(undo ? files.filter((x) => !completed.includes(x)) : completed);
+        show(undefined);
+      }
+      fail(
+        (completed.length
+          ? "仅完成 " +
+            completed.map((x) => x.path).join("、") +
+            "。其余文件请核对。"
+          : "") + message(e),
+      );
     } finally {
       wait(false);
     }
   }
   return (
     <div className="proposal">
-      {saved ? (
+      {saved.length ? (
         <>
           <span className="success">
             <ShieldCheck />
-            已写入 {f.path}
+            已写入 {saved.map((p) => p.path).join("、")}
           </span>
           <button disabled={busy} onClick={() => commit(saved, true)}>
             <RotateCcw />
@@ -469,27 +689,53 @@ export function Proposal({ project, task }: { project: Project; task: Task }) {
           }}
         >
           <strong>
-            {project.name} / {f.path}
+            {project.name} · 已选 {checked.length} / {data.length} 个变更
           </strong>
-          <p>仅替换此文件。绿色为新增内容，红色为删除内容。</p>
-          <pre className="changes">
-            {data.lines.map((line, i) => (
-              <span
-                key={i}
-                className={
-                  line.startsWith("+")
-                    ? "added"
-                    : line.startsWith("-")
-                      ? "removed"
-                      : line.startsWith("@")
-                        ? "range"
-                        : ""
-                }
-              >
-                {line}
-              </span>
-            ))}
-          </pre>
+          <p>
+            绿色为新增，红色为删除。
+            {data.length > 1
+              ? "仅写入勾选的文件。写入前会检查全部选中文件，提交时按文件依次保存。"
+              : ""}
+          </p>
+          {data.map((item) => (
+            <div key={item.path} className="changeGroup">
+              <label>
+                {data.length > 1 && (
+                  <input
+                    type="checkbox"
+                    checked={checked.includes(item.path)}
+                    onChange={(e) =>
+                      select(
+                        e.target.checked
+                          ? [...checked, item.path]
+                          : checked.filter((path) => path !== item.path),
+                      )
+                    }
+                    disabled={busy}
+                  />
+                )}
+                {item.path}
+              </label>
+              <pre className="changes">
+                {item.lines.map((line, i) => (
+                  <span
+                    key={i}
+                    className={
+                      line.startsWith("+")
+                        ? "added"
+                        : line.startsWith("-")
+                          ? "removed"
+                          : line.startsWith("@")
+                            ? "range"
+                            : ""
+                    }
+                  >
+                    {line}
+                  </span>
+                ))}
+              </pre>
+            </div>
+          ))}
           {error && <p className="error">{error}</p>}
           <footer>
             <button disabled={busy} onClick={() => show(undefined)}>
@@ -497,8 +743,13 @@ export function Proposal({ project, task }: { project: Project; task: Task }) {
             </button>
             <button
               className="primary"
-              disabled={busy}
-              onClick={() => commit(data, false)}
+              disabled={busy || !checked.length}
+              onClick={() =>
+                commit(
+                  data.filter((x) => checked.includes(x.path)),
+                  false,
+                )
+              }
             >
               确认写入
             </button>
