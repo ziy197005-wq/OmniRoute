@@ -6,6 +6,7 @@ import json
 import re
 from pydantic import BaseModel, Field, model_validator
 from .providers import Failure
+from .inspection import LEVELS
 
 
 class Source(BaseModel):
@@ -43,6 +44,7 @@ class Project(BaseModel):
 
 
 class Grant(BaseModel):
+    tools: list[str] = Field(default_factory=list, max_length=20)
     contents: list[str] = Field(min_length=1, max_length=8)
     grants: list[list[int]] = Field(max_length=20)
     writer: int | None = Field(default=None, ge=0)
@@ -70,7 +72,9 @@ def authorize(project, grant, tasks, models, s, multi):
         ):
             raise Failure("文件内容已变化，请重新选择文件并规划")
     used = set()
-    for t, indices in zip(tasks, grant.grants):
+    if grant.tools and len(grant.tools) != len(tasks):
+        raise Failure("请逐项确认工具权限")
+    for i, (t, indices) in enumerate(zip(tasks, grant.grants)):
         a = models[t["agent"]]
         if len(indices) != len(set(indices)) or any(
             i < 0 or i >= len(project.files) for i in indices
@@ -78,6 +82,15 @@ def authorize(project, grant, tasks, models, s, multi):
             raise Failure("项目文件选择无效")
         if indices and (not a["files"] or a["kind"] == "image"):
             raise Failure("所选模型没有项目文件权限")
+        level = grant.tools[i] if grant.tools else "off"
+        if level != "off":
+            if (
+                not indices
+                or level not in LEVELS
+                or not set(LEVELS[level]) <= set(LEVELS[a.get("tools", "off")])
+            ):
+                raise Failure("工具请求超出连接权限或未分配文件")
+            t["access"] = level
         used.update(indices)
         t["grants"] = indices
     if len(used) != len(project.files):

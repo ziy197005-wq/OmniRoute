@@ -1,7 +1,7 @@
 {
   "name": "omniroute",
   "private": true,
-  "version": "0.13.0",
+  "version": "0.14.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,20 +9,21 @@
     "test": "playwright test"
   },
   "dependencies": {
+    "@babel/parser": "7.29.21",
+    "@lobehub/icons-static-svg": "latest",
+    "lucide-react": "^0.540.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
-    "lucide-react": "^0.540.0",
     "react-markdown": "^10.1.0",
-    "remark-gfm": "^4.0.0",
-    "@lobehub/icons-static-svg": "latest"
+    "remark-gfm": "^4.0.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.55",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@vitejs/plugin-react": "^5",
+    "prettier": "^3.6.0",
     "typescript": "^5.9",
-    "vite": "^7.1",
-    "@playwright/test": "^1.55",
-    "prettier": "^3.6.0"
+    "vite": "^7.1"
   }
 }

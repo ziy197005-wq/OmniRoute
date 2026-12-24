@@ -16,7 +16,7 @@ import win32api
 import win32con as wc
 import win32gui as gui
 
-CLASS = "OmniRoute.Desktop.013"
+CLASS = "OmniRoute.Desktop.014"
 APP = "OmniRoute"
 EVENT = wc.WM_USER + 7
 OPEN = wc.WM_USER + 8
@@ -119,10 +119,22 @@ def run(check):
                 ) as c:
                     home = c.get("/").raise_for_status().text
                     state = c.get("/api/state").raise_for_status().json()
+                    queue = c.get("/api/queue").raise_for_status().json()
+                    config = c.get("/api/config").raise_for_status().json()
+                    report = (
+                        c.post(
+                            "/api/analyze", json={"path": "demo.py", "text": "x = 1"}
+                        )
+                        .raise_for_status()
+                        .json()
+                    )
                     asset = home.split('src="')[1].split('"')[0]
                     if (
                         "OmniRoute" not in home
                         or "weights" not in state
+                        or queue["items"]
+                        or config["current"]["format"] != "OmniRoute.routes.1"
+                        or report["parser"] != "Python"
                         or "任务模板" not in c.get(asset).raise_for_status().text
                     ):
                         raise RuntimeError("桌面资源检查失败")

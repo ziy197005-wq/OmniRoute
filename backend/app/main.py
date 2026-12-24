@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from pypdf import PdfReader
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import routing, ollama, workspace, performance
+from . import routing, ollama, workspace, performance, jobs, backups, inspection
 from .providers import Failure, call
 from .store import (
     ROOT,
@@ -278,9 +278,33 @@ def validate(s):
                 raise Failure("请检查规则中的执行模型")
 
 
+@app.get("/api/config")
+async def configuration():
+    return dict(current=backups.export(), history=all_items("backup", 10))
+
+
+@app.post("/api/config/backup")
+async def save_backup():
+    return {"id": backups.backup()}
+
+
+@app.post("/api/config/inspect")
+async def inspect_settings(body: backups.Config):
+    return body
+
+
+@app.post("/api/config/preview")
+async def preview_settings(body: backups.Import):
+    s = backups.resolve(body)
+    validate(s)
+    return s
+
+
 @app.post("/api/settings")
 async def save_settings(s: Settings):
     validate(s)
+    if get("settings", "global") and s != settings():
+        backups.backup()
     put("settings", "global", s.model_dump())
     return {"ok": True}
 
@@ -291,6 +315,8 @@ async def delete_agent(id: str):
         raise Failure("请在任务结束后删除连接")
     s = settings()
     a = get("agent", id)
+    if a and id in backups.refs(s):
+        backups.backup()
     if a and a.get("cipher") == "keyring":
         import keyring
 
@@ -403,7 +429,19 @@ async def delete(id: str):
     return {"ok": True}
 
 
+@app.get("/api/queue")
+async def queue_state():
+    return jobs.snapshot(busy)
+
+
+@app.put("/api/queue")
+async def edit_queue(body: jobs.Edit):
+    return jobs.edit(body, busy)
+
+
 class Input(BaseModel):
+    queueId: str = ""
+    queueVersion: str = ""
     project: workspace.Project | None = None
     text: str = Field(min_length=1, max_length=60000)
     chat: str = ""
@@ -419,6 +457,11 @@ class Input(BaseModel):
     retry: int | None = Field(default=None, ge=0)
 
 
+@app.post("/api/analyze")
+def analyze(body: inspection.Document):
+    return inspection.analyze(body.path, body.text)
+
+
 @app.post("/api/compare")
 def compare(body: workspace.Comparison):
     return workspace.compare(body)
@@ -432,6 +475,8 @@ def compare_batch(body: workspace.BatchComparison):
 @app.post("/api/plan")
 async def plan(data: Input):
     clean(plans)
+    if data.queueId:
+        jobs.check(data, busy)
     if data.project and (
         data.filename or data.document or data.picture or data.retry is not None
     ):
@@ -533,11 +578,15 @@ async def run(b: Run):
         or s != settings()
     ):
         raise Failure("会话或设置已更新，请重新发送")
+    if data.queueId:
+        jobs.claim(data, busy, p)
     if b.remember and p["mode"] == "rules":
         for r in s.rules:
             for t in p["tasks"]:
                 if r.type == t["type"] and r.title == t["title"]:
                     r.agent = t["agent"]
+        if s != settings():
+            backups.backup()
         put("settings", "global", s.model_dump())
     queue = asyncio.Queue()
     active = {}
@@ -566,6 +615,8 @@ async def run(b: Run):
         try:
             while True:
                 event = await queue.get()
+                if data.queueId and event.get("done"):
+                    jobs.finish(p["id"])
                 yield "data: " + json.dumps(event, ensure_ascii=False) + "\n\n"
                 if event.get("done"):
                     break
@@ -574,6 +625,8 @@ async def run(b: Run):
             await asyncio.gather(job, return_exceptions=True)
             busy.discard(p["chat"])
             running.pop(b.id, None)
+            if data.queueId:
+                jobs.finish(p["id"])
 
     return StreamingResponse(stream(), media_type="text/event-stream")
 

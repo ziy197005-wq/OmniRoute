@@ -92,6 +92,7 @@ class Connection(BaseModel):
     kind: Literal["chat", "vision", "image", "codex", "claude"] = "chat"
     history: bool = True
     files: bool = True
+    tools: Literal["off", "read", "check"] = "off"
     priceIn: float | None = Field(None, ge=0, allow_inf_nan=False)
     priceOut: float | None = Field(None, ge=0, allow_inf_nan=False)
 

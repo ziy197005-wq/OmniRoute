@@ -8,7 +8,40 @@ import {
   RotateCcw,
   Search,
 } from "lucide-react";
-import { api, Modal, type Project, type Task } from "./core";
+import { api, Modal, type Project, type Task, type Analysis } from "./core";
+
+async function analyze(path: string, text: string): Promise<Analysis> {
+  const report: Analysis = await api("analyze", { path, text });
+  if (!report.problem && /\.(js|jsx|mjs|ts|tsx)$/i.test(path)) {
+    const { parse } = await import("@babel/parser");
+    const ts = /\.tsx?$/i.test(path);
+    report.parser = ts ? "TypeScript" : "JavaScript";
+    try {
+      parse(text, {
+        sourceType: "unambiguous",
+        plugins: [
+          ...(ts ? ["typescript" as const] : []),
+          ...(/\.(tsx|jsx|js)$/i.test(path) ? ["jsx" as const] : []),
+        ],
+      });
+    } catch (e) {
+      report.problem = (e as Error).message.slice(0, 160);
+    }
+  }
+  return report;
+}
+export function Report({ value }: { value: Analysis }) {
+  return (
+    <small className={value.problem ? "error" : "analysisLine"}>
+      {value.parser} · {value.lines} 行 ·{" "}
+      {value.problem ||
+        (value.parser === "文本" ? "仅检查冲突标记" : "语法检查通过")}
+      {!value.problem &&
+        value.symbols.length > 0 &&
+        " · " + value.symbols.slice(0, 4).join("、")}
+    </small>
+  );
+}
 
 export function targets(item: { targets?: number[]; target?: number | null }) {
   return item.targets?.length
@@ -296,14 +329,15 @@ export function Projects({
         checked.map(async (path) => {
           const v = await snapshot(await fileAt(active.root, path));
           size += encoder.encode(v.text).length;
-          return { path, digest: v.digest };
+          return { path, digest: v.digest, text: v.text };
         }),
       );
       if (size > 60000) throw Error("所选文件合计超过 60,000 字节");
       select({
         name: active.root.name,
         id: active.id,
-        files: chosen,
+        files: chosen.map(({ path, digest }) => ({ path, digest })),
+        reports: await Promise.all(chosen.map((x) => analyze(x.path, x.text))),
         target: null,
         targets: checked
           .map((_, i) => i)
@@ -524,6 +558,7 @@ export function Projects({
 }
 
 type Preview = {
+  report: Analysis;
   path: string;
   handle: FileSystemFileHandle;
   before: string;
@@ -571,7 +606,12 @@ async function loadPreviews(project: Project, tasks: Task[]) {
     for (const item of input) {
       const diff = diffs[item.path];
       if (diff)
-        changes.push({ ...item, after: diff.content, lines: diff.lines });
+        changes.push({
+          ...item,
+          after: diff.content,
+          lines: diff.lines,
+          report: await analyze(item.path, diff.content),
+        });
     }
   }
   if (!changes.length) throw Error("文件内容没有变化");
@@ -595,7 +635,7 @@ export function Proposal({
     fail("");
     try {
       const list = await loadPreviews(project, tasks);
-      select(list.map((x) => x.path));
+      select(list.filter((x) => !x.report.problem).map((x) => x.path));
       show(list);
     } catch (e) {
       fail(message(e));
@@ -605,6 +645,8 @@ export function Proposal({
   }
   async function commit(files: Preview[], undo: boolean) {
     if (!files.length || busy) return;
+    if (!undo && files.some((item) => item.report.problem))
+      return fail("检查失败的文件不能写入");
     wait(true);
     fail("");
     const staged: { item: Preview; stream: FileSystemWritableFileStream }[] =
@@ -711,11 +753,15 @@ export function Proposal({
                           : checked.filter((path) => path !== item.path),
                       )
                     }
-                    disabled={busy}
+                    disabled={busy || !!item.report.problem}
                   />
                 )}
                 {item.path}
               </label>
+              <Report value={item.report} />
+              {item.report.problem && (
+                <small>已阻止写入此文件，请修改建议后重新生成。</small>
+              )}
               <pre className="changes">
                 {item.lines.map((line, i) => (
                   <span

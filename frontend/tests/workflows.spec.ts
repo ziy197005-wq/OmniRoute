@@ -2,6 +2,15 @@ import { test, expect } from "@playwright/test";
 
 test.beforeEach(async ({ page, request }, info) => {
   const headers = { "X-OmniRoute": "1" };
+  const queue = await (await request.get("/api/queue", { headers })).json();
+  expect(
+    (
+      await request.put("/api/queue", {
+        headers,
+        data: { version: queue.version, items: [] },
+      })
+    ).ok(),
+  ).toBeTruthy();
   async function post(path: string, data: unknown) {
     const r = await request.post("/api/" + path, { headers, data });
     expect(r.ok()).toBeTruthy();
@@ -46,9 +55,19 @@ test("模板与任务队列", async ({ page }) => {
   await input.fill("独立准备周报");
   await button("加入队列").click();
   await button("上移任务 2").click();
+  await expect(page.locator(".dependency").first()).toContainText(
+    "独立准备周报",
+  );
   await button("返回对话").click();
   await input.fill("列出跟进事项");
   await button("加入队列").click();
+  await page.getByText("设置前置任务").last().click();
+  await page.getByLabel("任务 3 等待 1").click();
+  await expect(page.getByLabel("任务 3 等待 1")).toBeChecked();
+  await expect(page.getByRole("img", { name: /任务依赖图/ })).toBeVisible();
+  await page.getByLabel("任务 3 等待 2").click();
+  await expect(page.getByLabel("任务 3 等待 2")).toBeChecked();
+  await expect(page.getByText("等待 #1、#2 → #3")).toBeVisible();
   await page.getByLabel("工作流名称").fill("周报流程");
   await button("保存工作流").click();
   await expect(button("载入工作流 周报流程")).toBeVisible();
@@ -76,6 +95,7 @@ test("模板与任务队列", async ({ page }) => {
   await button("关闭").click();
   await button("队列").click();
   await button("载入工作流 周报流程").click();
+  await expect(page.getByText("等待 #1、#2 → #3")).toBeVisible();
   await expect(button("上移任务 3")).toBeVisible();
   page.once("dialog", (d) => d.accept());
   await button("删除工作流 周报流程").click();

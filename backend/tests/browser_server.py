@@ -23,6 +23,8 @@ async def chat(r: Request):
     data = await r.json()
     text = data["messages"][0]["content"]
     answer = "OK"
+    if text.startswith("选择项目工具"):
+        answer = json.dumps(dict(tool="validate", query=""))
     if "候选模型" in text:
         id = re.search('"id": "([^"]+)"', text)[1]
         answer = json.dumps(
@@ -49,6 +51,8 @@ async def chat(r: Request):
                     parts = []
                 if "目标相对路径" in text:
                     parts = [json.dumps({"src/a.py": "a = 2\n", "b.py": "b = 2\n"})]
+            if "生成错误语法" in text:
+                parts = [chr(96) * 3 + "typescript\nconst a: = ;\n" + chr(96) * 3]
             if data["model"] in ("fixture-east", "fixture-west"):
                 await asyncio.sleep(0.4 if data["model"] == "fixture-east" else 0.85)
                 parts = ["完成了", text.splitlines()[0]]

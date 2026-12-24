@@ -32,6 +32,7 @@ export const catalog: Record<string, string[]> = {
   自定义: ["", ""],
 };
 export type Agent = {
+  tools?: "off" | "read" | "check";
   id: string;
   hasKey?: boolean;
   health?: { ok: boolean; at: number; elapsed?: number; error?: string };
@@ -104,6 +105,8 @@ export type State = {
   logs: Log[];
 };
 export type Task = {
+  toolPending?: boolean;
+  tool?: { name: string; files: number };
   provider?: string;
   execution?: string;
   rating?: number;
@@ -132,7 +135,14 @@ export type Resources = {
   memory: number;
   low: boolean;
 };
+export type Analysis = {
+  lines: number;
+  parser: string;
+  problem: string;
+  symbols: string[];
+};
 export type Project = {
+  reports?: Analysis[];
   id: string;
   name: string;
   files: { path: string; digest: string }[];

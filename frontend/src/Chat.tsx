@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Projects, contents, Proposal, targets } from "./workspace";
+import { Projects, contents, Proposal, targets, Report } from "./workspace";
 import { duration, Feedback, Timeline } from "./Performance";
 import { Workflows, useQueue, type Job } from "./Workflows";
 import {
@@ -103,6 +103,7 @@ export function Chat({
   const [directory, browse] = useState(false),
     [project, choose] = useState<Project>();
   const [grants, permit] = useState<number[][]>([]),
+    [access, setAccess] = useState<string[]>([]),
     [writers, assign] = useState<Record<number, number>>({}),
     [share, allow] = useState(false);
   const s = state.settings,
@@ -117,10 +118,11 @@ export function Chat({
       busy ||
       plan ||
       pending.current ||
-      !queue.items.length
+      queue.running ||
+      !queue.ready
     )
       return;
-    const job = queue.items[0];
+    const job = queue.ready;
     if (!pool.length || (job.agent && !pool.some((a) => a.id === job.agent))) {
       queue.play(false);
       notice("队列已暂停，请检查调度名单或移除失效任务");
@@ -190,13 +192,22 @@ export function Chat({
       const p: Plan & { queued?: Job } = await api(
         "plan",
         queued
-          ? { text: queued.text, agent: queued.agent, multi: queued.multi }
+          ? {
+              text: queued.text,
+              agent: queued.agent,
+              multi: queued.multi,
+              queueId: queued.id,
+              queueVersion: queue.version,
+            }
           : {
               text: retry == null ? text.trim() : "重试",
               chat: chat.id,
               multi,
               agent,
-              project: retry == null ? project : undefined,
+              project:
+                retry == null && project
+                  ? { ...project, reports: undefined }
+                  : undefined,
               ...(retry == null ? file : blank),
               retry,
             },
@@ -204,6 +215,7 @@ export function Chat({
       if (queued) p.queued = queued;
       const assigned = p.tasks.map((t) => t.agent);
       permit(p.tasks.map(() => []));
+      setAccess(p.tasks.map(() => "off"));
       if (p.confirm || p.resources?.low) {
         show(p);
         select(assigned);
@@ -228,6 +240,7 @@ export function Chat({
         ? {
             contents: await contents(p.project),
             grants,
+            tools: access,
             writers: targets(p.project).map((i) => writers[i]),
             merge: share,
           }
@@ -250,8 +263,6 @@ export function Chat({
         return;
       }
       if (!r.ok) throw Error((await r.json()).detail);
-      if (p.queued)
-        queue.update(queue.items.filter((row) => row.id !== p.queued!.id));
       let draft: Turn = {
         ...p,
         tasks: p.tasks.map((t, i) =>
@@ -329,6 +340,7 @@ export function Chat({
       show(undefined);
       notice((e as Error).message);
     } finally {
+      if (p.queued) await queue.reload();
       lock(false);
       live(undefined);
       merge(false);
@@ -364,6 +376,7 @@ export function Chat({
         targets(plan.project).every((j) => grants[writers[j]]?.includes(j))));
   function resetFiles(count: number) {
     permit(Array.from({ length: count }, () => []));
+    setAccess(Array(count).fill("off"));
     assign({});
     allow(false);
   }
@@ -487,6 +500,14 @@ export function Chat({
                       {x.grants.map((j) => t.project!.files[j].path).join("、")}
                     </small>
                   )}
+                  {x.tool && (
+                    <small className="analysisLine">
+                      已调用{x.tool.name} · {x.tool.files} 个授权文件
+                    </small>
+                  )}
+                  {x.status === "running" && x.toolPending && (
+                    <small>正在选择项目工具…</small>
+                  )}
                   {x.type === "image" && x.status === "done" ? (
                     x.output.startsWith("data:") ? (
                       <a href={x.output} download="OmniRoute.png">
@@ -583,6 +604,20 @@ export function Chat({
       )}
       {pool.length > 0 && (
         <div className="compose">
+          {!!project?.reports && (
+            <details className="projectReport">
+              <summary>
+                本机代码分析 · {project.reports.length} 个文件 ·{" "}
+                {project.reports.filter((r) => r.problem).length} 项异常
+              </summary>
+              {project.reports.map((r, i) => (
+                <div key={i}>
+                  <strong>{project.files[i].path}</strong>
+                  <Report value={r} />
+                </div>
+              ))}
+            </details>
+          )}
           {project && (
             <div className="pickedProject">
               <button disabled={busy} onClick={() => browse(true)}>
@@ -759,6 +794,7 @@ export function Chat({
                     set={(v) => {
                       select(ids.map((id, j) => (i === j ? v : id)));
                       permit(grants.map((g, j) => (j === i ? [] : g)));
+                      setAccess(access.map((v, k) => (i === k ? "off" : v)));
                       assign(
                         Object.fromEntries(
                           Object.entries(writers).filter(([, v]) => v !== i),
@@ -776,6 +812,9 @@ export function Chat({
                             type="checkbox"
                             checked={!!grants[i]?.includes(j)}
                             onChange={(e) => {
+                              setAccess(
+                                access.map((v, k) => (i === k ? "off" : v)),
+                              );
                               permit(
                                 grants.map((g, k) =>
                                   k !== i
@@ -807,6 +846,39 @@ export function Chat({
                           为 {plan.project!.files[j].path} 生成修改建议
                         </label>
                       ))}
+                      {!!grants[i]?.length &&
+                        pool.find((a) => a.id === ids[i])?.tools &&
+                        pool.find((a) => a.id === ids[i])?.tools !== "off" && (
+                          <>
+                            <label>
+                              本次工具授权
+                              <select
+                                value={access[i]}
+                                onChange={(e) =>
+                                  setAccess(
+                                    access.map((v, k) =>
+                                      i === k ? e.target.value : v,
+                                    ),
+                                  )
+                                }
+                              >
+                                <option value="off">关闭</option>
+                                <option value="read">检索与结构提取</option>
+                                {pool.find((a) => a.id === ids[i])?.tools ===
+                                  "check" && (
+                                  <option value="check">
+                                    检索、结构提取与静态检查
+                                  </option>
+                                )}
+                              </select>
+                            </label>
+                            <small>
+                              允许该 Agent
+                              从授权范围内选用一个工具，会多调用一次模型。静态检查支持
+                              Python、JSON 和 TOML，其他格式检查冲突标记。
+                            </small>
+                          </>
+                        )}
                     </div>
                   ) : (
                     <small>此模型未授权读取文件，仍可执行纯文本任务。</small>

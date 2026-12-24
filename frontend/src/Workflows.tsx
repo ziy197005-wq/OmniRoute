@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ArrowUp,
   BookmarkPlus,
@@ -10,10 +10,15 @@ import {
   Trash2,
   PencilLine,
 } from "lucide-react";
-import { Modal, type Agent } from "./core";
+import { Modal, api, type Agent } from "./core";
 
 type Draft = { text: string; agent: string; multi: boolean };
-export type Job = Draft & { id: string };
+export type Job = Draft & {
+  id: string;
+  after?: string[];
+  status?: "pending" | "running" | "failed" | "interrupted";
+  chat?: string;
+};
 type Template = Job & { title: string };
 type Workflow = { id: string; title: string; jobs: Job[] };
 const workflowKey = "omni.workflows.1";
@@ -83,15 +88,158 @@ function read<T extends Job>(storage: Storage, key: string): T[] {
   return [];
 }
 export function useQueue() {
-  const [items, set] = useState(() => read<Job>(sessionStorage, queueKey));
+  const [doc, set] = useState<{ version: string; items: Job[] }>({
+    version: "",
+    items: [],
+  });
+  const { items, version } = doc;
+  const [saving, wait] = useState(false);
+  const [error, fail] = useState("");
   const [playing, play] = useState(false);
   const [panel, open] = useState<"queue" | "templates" | null>(null);
-  function update(rows: Job[]) {
-    sessionStorage.setItem(queueKey, JSON.stringify(rows));
-    set(rows);
-    if (!rows.length) play(false);
+  const running = items.some((t) => t.status === "running");
+  const ready = items.find((t) => t.status === "pending" && !t.after?.length);
+  const count = items.filter((t) => t.status === "pending").length;
+  async function reload() {
+    try {
+      let next = await api("queue");
+      const legacy = read<Job>(sessionStorage, queueKey);
+      if (next.version === "0" && legacy.length) {
+        next = await api("queue", { items: legacy, version: "0" }, "PUT");
+        sessionStorage.removeItem(queueKey);
+      }
+      fail("");
+      set(next);
+      if (
+        !next.items.some(
+          (row: Job) => row.status === "pending" && !row.after?.length,
+        )
+      )
+        play(false);
+    } catch (e) {
+      fail((e as Error).message);
+      play(false);
+    }
   }
-  return { items, playing, play, panel, open, update };
+  useEffect(() => {
+    reload();
+  }, []);
+  useEffect(() => {
+    if (!running || playing) return;
+    const timer = window.setInterval(reload, 2500);
+    return () => clearInterval(timer);
+  }, [running, playing]);
+  async function update(rows: Job[], retry = "") {
+    if (saving || running || !version) return false;
+    wait(true);
+    try {
+      const next = await api("queue", { version, items: rows, retry }, "PUT");
+      set(next);
+      fail("");
+      return true;
+    } catch (e) {
+      play(false);
+      fail((e as Error).message);
+      open("queue");
+      return false;
+    } finally {
+      wait(false);
+    }
+  }
+  return {
+    items,
+    playing,
+    play,
+    panel,
+    open,
+    update,
+    reload,
+    version,
+    count,
+    ready,
+    running,
+    saving,
+    error,
+  };
+}
+
+function Dependencies({ jobs }: { jobs: Job[] }) {
+  if (!jobs.some((j) => j.after?.length)) return null;
+  const points = new Map<string, { x: number; y: number }>();
+  const slots = new Map<number, number>();
+  for (const j of jobs) {
+    const parents = (j.after || []).map((k) => points.get(k)!);
+    const x = parents.length ? Math.max(...parents.map((p) => p.x)) + 144 : 8;
+    const y = slots.get(x) ?? 8;
+    slots.set(x, y + 42);
+    points.set(j.id, { x, y });
+  }
+  const width = Math.max(...slots.keys()) + 122,
+    height = Math.max(...slots.values());
+  return (
+    <div className="dependencyMap">
+      <svg
+        width={width}
+        height={height}
+        role="img"
+        aria-label="任务依赖图，箭头指向后续任务"
+      >
+        <defs>
+          <marker
+            id="tip"
+            markerWidth="6"
+            markerHeight="6"
+            refX="5"
+            refY="3"
+            orient="auto"
+          >
+            <path d="M0 0 L6 3 L0 6Z" fill="var(--accent)" />
+          </marker>
+        </defs>
+        {jobs.map((j) =>
+          (j.after || []).map((key) => {
+            const a = points.get(key)!,
+              b = points.get(j.id)!;
+            return (
+              <path
+                key={key + j.id}
+                d={`M${a.x + 112} ${a.y + 16} C${a.x + 132} ${a.y + 16} ${b.x - 20} ${b.y + 16} ${b.x - 2} ${b.y + 16}`}
+                stroke="var(--accent)"
+                fill="none"
+                strokeWidth="1.5"
+                markerEnd="url(#tip)"
+              />
+            );
+          }),
+        )}
+        {jobs.map((j, i) => {
+          const p = points.get(j.id)!;
+          const color = ["failed", "interrupted"].includes(j.status || "")
+            ? "var(--red)"
+            : "var(--accent)";
+          return (
+            <g key={j.id} transform={`translate(${p.x},${p.y})`}>
+              <title>{j.text.slice(0, 140)}</title>
+              <rect
+                width={112}
+                height={32}
+                rx="8"
+                fill="var(--base)"
+                stroke={color}
+              />
+              <text x={7} y={20} fontSize="12" fill={color}>
+                #{i + 1}
+              </text>
+              <text x={34} y={20} fontSize="12" fill="var(--text)">
+                {Array.from(j.text.trim()).slice(0, 5).join("")}
+                {j.text.length > 5 ? "…" : ""}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+    </div>
+  );
 }
 
 export function Workflows({
@@ -143,19 +291,12 @@ export function Workflows({
       notice("浏览器存储空间不足，无法保存模板");
     }
   }
-  function update(rows: Job[]) {
-    try {
-      q.update(rows);
-      return true;
-    } catch {
-      notice("浏览器存储空间不足，无法更新队列");
-      return false;
-    }
-  }
-  function add() {
+  const update = q.update;
+  const locked = q.saving || busy || q.running || q.playing;
+  async function add() {
     if (!ready || attached || busy) return;
     if (q.items.length >= 50) return notice("队列最多可等待 50 项任务");
-    if (update([...q.items, { ...clean, id: crypto.randomUUID() }])) {
+    if (await update([...q.items, { ...clean, id: crypto.randomUUID() }])) {
       clear();
       q.open("queue");
     }
@@ -174,7 +315,7 @@ export function Workflows({
   }
   function start() {
     if (q.playing) q.play(false);
-    else if (q.items.length && !busy) {
+    else if (q.ready && !busy) {
       q.open(null);
       q.play(true);
     }
@@ -182,7 +323,7 @@ export function Workflows({
   const toggle = (
     <button
       className={q.panel === "queue" ? "primary" : "bare"}
-      disabled={!q.playing && (busy || !q.items.length)}
+      disabled={!q.playing && (locked || !q.ready)}
       onClick={start}
     >
       {q.playing ? (
@@ -219,11 +360,20 @@ export function Workflows({
         }}
       >
         <ListOrdered />
-        队列{q.items.length ? " · " + q.items.length : ""}
+        队列{q.count ? " · " + q.count : ""}
       </button>
-      {!!q.items.length && toggle}
+      {!!q.count && toggle}
+      {!!(q.items.length - q.count) && (
+        <button className="bare recovery" onClick={() => q.open("queue")}>
+          {q.running ? "执行中" : "待处理"} · {q.items.length - q.count}
+        </button>
+      )}
       {ready && !attached && !busy && (
-        <button className="bare enqueue" onClick={add}>
+        <button
+          className="bare enqueue"
+          disabled={locked || !q.version}
+          onClick={add}
+        >
           <ListPlus />
           加入队列
         </button>
@@ -348,20 +498,104 @@ export function Workflows({
             每项文本任务在独立新对话中按顺序执行，使用执行时的路由设置。需要确认时会停下来等你选择。暂停不打断已经发出的请求。
           </p>
           <small>
-            仅保留在当前标签页，刷新后暂停，关闭标签页后可能丢失。项目和附件请单独发送。
+            文本任务保存在本机，重新打开后手动开始。前置任务只控制执行顺序，不共享回答。项目和附件请单独发送。
           </small>
+          <div className="queueTitle">
+            <strong>执行依赖</strong>
+            <button
+              className="link"
+              disabled={q.saving || busy || q.playing}
+              onClick={q.reload}
+            >
+              重新载入
+            </button>
+          </div>
+          {q.error && <p className="error">{q.error}</p>}
+          <Dependencies jobs={q.items} />
           {!q.items.length && <p>在输入框写好任务，点击「加入队列」。</p>}
           {q.items.map((t, i) => (
-            <div className="jobRow" key={t.id}>
+            <div className={"jobRow dependency " + t.status} key={t.id}>
+              <div className="jobIndex">{i + 1}</div>
               <div className="jobText">
                 <strong>
-                  {i + 1}. {mode(t)}
+                  {mode(t)} ·{" "}
+                  {t.status === "running"
+                    ? "执行中"
+                    : t.status === "failed"
+                      ? "执行失败"
+                      : t.status === "interrupted"
+                        ? "结果未确认"
+                        : t.after?.length
+                          ? "等待前置任务"
+                          : "可执行"}
                 </strong>
                 <small>{t.text}</small>
+                {!!i && (
+                  <details>
+                    <summary>
+                      {t.after?.length
+                        ? "等待 " +
+                          t.after
+                            .map(
+                              (id) =>
+                                "#" +
+                                (q.items.findIndex((x) => x.id === id) + 1),
+                            )
+                            .join("、") +
+                          " → #" +
+                          (i + 1)
+                        : "设置前置任务"}
+                    </summary>
+                    {q.items.slice(0, i).map((prior, n) => (
+                      <label key={prior.id}>
+                        <input
+                          type="checkbox"
+                          aria-label={"任务 " + (i + 1) + " 等待 " + (n + 1)}
+                          disabled={locked}
+                          checked={!!t.after?.includes(prior.id)}
+                          onChange={(e) =>
+                            update(
+                              q.items.map((row) =>
+                                row.id !== t.id
+                                  ? row
+                                  : {
+                                      ...row,
+                                      after: e.target.checked
+                                        ? [...(t.after || []), prior.id]
+                                        : t.after?.filter(
+                                            (k) => k !== prior.id,
+                                          ),
+                                    },
+                              ),
+                            )
+                          }
+                        />
+                        #{n + 1} {prior.text.slice(0, 50)}
+                      </label>
+                    ))}
+                  </details>
+                )}
+                {(t.status === "failed" || t.status === "interrupted") && (
+                  <>
+                    <small>请先核对历史会话，重试可能再次计费。</small>
+                    <button
+                      className="link"
+                      disabled={locked}
+                      onClick={() => {
+                        if (
+                          confirm("确认重新排入此任务？再次执行可能产生费用。")
+                        )
+                          q.update(q.items, t.id);
+                      }}
+                    >
+                      重新排入
+                    </button>
+                  </>
+                )}
               </div>
               <button
                 className="bare"
-                disabled={!i || q.playing || busy}
+                disabled={!i || locked || t.after?.includes(q.items[i - 1]?.id)}
                 aria-label={"上移任务 " + (i + 1)}
                 onClick={() => {
                   const rows = [...q.items];
@@ -373,7 +607,14 @@ export function Workflows({
               </button>
               <button
                 className="bare"
-                disabled={q.playing || busy}
+                disabled={
+                  locked || q.items.some((row) => row.after?.includes(t.id))
+                }
+                title={
+                  q.items.some((row) => row.after?.includes(t.id))
+                    ? "请先解除下游依赖"
+                    : "移除任务"
+                }
                 aria-label={"移除任务 " + (i + 1)}
                 onClick={() => update(q.items.filter((x) => x.id !== t.id))}
               >
@@ -381,7 +622,7 @@ export function Workflows({
               </button>
             </div>
           ))}
-          {!busy && !q.playing && !!q.items.length && (
+          {!locked && !!q.items.length && (
             <div className="templateSave">
               <input
                 aria-label="工作流名称"
@@ -399,7 +640,15 @@ export function Workflows({
                     {
                       id: crypto.randomUUID(),
                       title: flowName.trim(),
-                      jobs: q.items,
+                      jobs: q.items.map(
+                        ({ id, text, multi, agent, after }) => ({
+                          id,
+                          text,
+                          multi,
+                          agent,
+                          after,
+                        }),
+                      ),
                     },
                     ...flows,
                   ]);
@@ -428,9 +677,9 @@ export function Workflows({
                     ))}
                   </details>
                   <button
-                    disabled={busy || q.playing}
+                    disabled={locked}
                     aria-label={"载入工作流 " + f.title}
-                    onClick={() => {
+                    onClick={async () => {
                       if (f.jobs.length + q.items.length > 50)
                         return warn("等待任务合计不能超过 50 项");
                       if (
@@ -439,12 +688,16 @@ export function Workflows({
                         )
                       )
                         return warn("工作流中的指定模型已移出调度名单");
+                      const keys = new Map(
+                        f.jobs.map((t) => [t.id, crypto.randomUUID()]),
+                      );
                       if (
-                        update([
+                        await update([
                           ...q.items,
                           ...f.jobs.map((t) => ({
                             ...t,
-                            id: crypto.randomUUID(),
+                            id: keys.get(t.id)!,
+                            after: t.after?.map((k) => keys.get(k) || ""),
                           })),
                         ])
                       )

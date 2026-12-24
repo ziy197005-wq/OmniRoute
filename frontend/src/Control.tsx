@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { Backups } from "./Backups";
 import { PreferenceOptions, Profiles, Weights } from "./Performance";
 import {
   Plus,
@@ -106,6 +107,7 @@ function Connect({
     name: provider === "自定义" ? "" : provider,
     history: true,
     files: true,
+    tools: "off",
     priceIn: null as number | null,
     priceOut: null as number | null,
   });
@@ -121,6 +123,7 @@ function Connect({
           model,
           history,
           files,
+          tools: existing.tools || "off",
           url,
           priceIn,
           priceOut,
@@ -335,8 +338,24 @@ function Connect({
           <Toggle
             label="允许接收附件内容"
             on={form.files}
-            change={() => change({ files: !form.files })}
+            change={() => change({ files: !form.files, tools: "off" })}
           />
+          {form.files && form.kind !== "image" && (
+            <label>
+              项目工具权限上限
+              <select
+                value={form.tools}
+                onChange={(e) => change({ tools: e.target.value })}
+              >
+                <option value="off">关闭</option>
+                <option value="read">只读检索与结构提取</option>
+                <option value="check">只读检索与静态检查</option>
+              </select>
+              <small>
+                仍需逐任务授权。工具只处理勾选的文件，不执行代码或命令。
+              </small>
+            </label>
+          )}
           <div className="split">
             {(["priceIn", "priceOut"] as const).map((k) => (
               <label key={k}>
@@ -1152,6 +1171,12 @@ export function Control({
               "普通文本执行失败后尝试同能力模型；指定模型不切换",
               "不自动切换",
             )}
+            <Backups
+              agents={all}
+              apply={patch}
+              notice={notice}
+              key={JSON.stringify(state.settings)}
+            />
             <section>
               <h3>数据与权限</h3>
               {num("history", "共享最近对话轮数", 0, 30)}
