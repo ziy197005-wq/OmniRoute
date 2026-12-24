@@ -41,7 +41,8 @@ def test_dispatch(client):
     path = "chats/" + plan["chat"]
     turn = client.get("/api/" + path).json()["turns"][0]
     for task, agent in zip(turn["tasks"], ids, strict=True):
-        assert task["agent"] == agent and task["status"] == "done"
+        assert task["agent"] == agent
+        assert task["status"] == "done", (task["provider"], task["output"][:120])
         assert task["output"].strip() and task["endMs"] >= task["startMs"]
         print(task["provider"], task["startMs"], task["endMs"], task["status"])
     post(path + "/feedback", execution=turn["tasks"][0]["execution"], rating=1)

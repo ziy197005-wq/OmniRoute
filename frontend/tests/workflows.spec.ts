@@ -83,6 +83,24 @@ test("模板与任务队列", async ({ page }) => {
   await expect(button("开始队列").last()).toBeEnabled();
 });
 
+test("空响应暂停后续派发", async ({ page }) => {
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  for (const text of ["模拟空响应", "等待人工恢复"]) {
+    await page.getByLabel("输入任务").fill(text);
+    await button("加入队列").click();
+    await button("返回对话").click();
+  }
+  await button("开始队列").click();
+  await expect(page.locator(".answer")).toHaveText("模型未返回内容");
+  await expect(button("队列 · 1")).toBeVisible();
+  await expect(button("开始队列")).toBeEnabled();
+  await expect(button("等待人工恢复")).toHaveCount(0);
+  await button("开始队列").click();
+  await expect(page.locator(".answer")).toHaveText("执行完成等待人工恢复");
+  await expect(button("等待人工恢复")).toBeVisible();
+});
+
 test("正文检索与多文件预览", async ({ page }) => {
   const button = (name: string) =>
     page.getByRole("button", { name, exact: true });
