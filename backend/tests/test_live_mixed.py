@@ -93,6 +93,7 @@ def test_mixed_local(client, monkeypatch):
         )
         assert result.is_success
         task = client.get("/api/chats/" + plan["chat"]).json()["turns"][0]["tasks"][0]
+        print(task["name"], repr(task["output"][:200]))
         diff = post("compare", before=before, answer=task["output"])
         print(task["name"], diff["lines"])
         assert diff["content"] == "value = 2\n"
@@ -138,6 +139,7 @@ def test_live_proposal(client):
     answer = client.get("/api/chats/" + plan["chat"]).json()["turns"][0]["tasks"][0][
         "output"
     ]
+    print("Codex + Ollama", repr(answer[:200]))
     preview = client.post("/api/compare", json=dict(before=before, answer=answer))
     assert preview.is_success, preview.text[:120]
     print(preview.json()["lines"])

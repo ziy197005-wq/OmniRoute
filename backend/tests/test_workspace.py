@@ -1,5 +1,5 @@
 import hashlib
-from backend.app import providers, routing, store
+from backend.app import providers, routing, store, workspace
 from .test_service import setup, connection
 
 
@@ -146,3 +146,25 @@ def test_diff(client):
     assert "+three" in res["lines"] and "-two" in res["lines"]
     for bad in [ans + ans, "text only", ans[:-1], ans.replace("three", "two")]:
         assert preview(bad).status_code == 400
+
+
+def test_project_prompt_preserves_raw_source():
+    ticks = "`" * 3
+    source = f'first = "{ticks}"\nsecond = 2\n'
+    grant = workspace.Grant(contents=[source, "private"], grants=[[0]])
+    prompt = workspace.context(
+        workspace.Project(**project(0)), grant, dict(grants=[0], target=0)
+    )
+    assert f"````\n{source}````" in prompt
+    assert "private" not in prompt and "b.ts" not in prompt
+
+
+def test_reject_wrapped_proposal(client):
+    wrapper = '{"path":"a.py","content":"value = 2\\n"}'
+    for text in [wrapper, f"[{wrapper}]"]:
+        body = dict(before="value = 1\n", answer=f"```json\n{text}\n```")
+        result = client.post("/api/compare", json=body)
+        assert result.status_code == 400 and "包装数据" in result.json()["detail"]
+        # A source file already using this JSON format may still be edited.
+        body["before"] = text.replace("2", "1")
+        assert client.post("/api/compare", json=body).json()["content"] == text

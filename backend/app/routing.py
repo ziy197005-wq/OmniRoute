@@ -345,6 +345,12 @@ async def execute(
                 if (multi or not i) and data.document:
                     instruction += "\n附件内容：\n" + data.document
                 if data.project:
+                    if "target" in t:
+                        instruction = (
+                            "这是纯文本改写任务。请根据下面的要求，在回复中给出改写后的完整文本。"
+                            "输入已完整提供，只需回复文本，无需操作磁盘。\n改写要求："
+                            + instruction
+                        )
                     instruction += workspace.context(data.project, grant, t)
                 options = [t["agent"]]
                 backup = t["backup"] or s.fallback
@@ -358,6 +364,11 @@ async def execute(
                 error = ""
                 for id in options:
                     a = models[id]
+                    if "target" in t and ollama.native(a):
+                        a = {
+                            **a,
+                            "_system": "你是文件编辑器。只返回一个 Markdown 代码块，内含修改后的完整文件原文。保留未修改的内容，不附解释。",
+                        }
                     for attempt in range(
                         1 + (s.retries if a["kind"] in ("chat", "vision") else 0)
                     ):
