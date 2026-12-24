@@ -43,7 +43,10 @@ async def chat(r: Request):
 
         async def chunks():
             parts = ["执行完成", text]
-            if "更新后的 demo.py" in text:
+            if all(
+                item in text
+                for item in ("demo.py", "value = 1", "将 value 改为 2", "完整内容")
+            ):
                 parts = [chr(96) * 3 + "python\n", "value = 2\n" + chr(96) * 3]
             for part in parts:
                 yield (
