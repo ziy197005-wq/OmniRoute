@@ -119,7 +119,7 @@ def test_multi(client, monkeypatch, decision, peak):
         monkeypatch.setattr(routing, "resources", lambda: dict(low=True))
         assert c.post("/api/run", json=b).status_code == 409 and not seen
     assert c.post("/api/run", json={**b, "decision": decision}).is_success
-    assert high == peak and sorted(seen) == ["step0", "step1"]
+    assert high == peak and sorted(seen) == ["独立任务：0\nstep0", "独立任务：1\nstep1"]
 
 
 def test_manual_and_smart(client, monkeypatch):

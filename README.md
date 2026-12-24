@@ -2,6 +2,14 @@
 
 OmniRoute 是本地单用户的多模型对话与调度平台。平台管理计划、执行、上下文和结果。执行模型无法通过平台直接调用其他执行模型。
 
+## 0.10.0 本机模型联调
+
+启动 Ollama 后，在「路由控制」中选择「接入本机模型」。OmniRoute 会预填模型名称和能力。点击「测试连接」，成功后点击「保存 Agent」，再点击「保存配置」。已有连接时，入口在「模型与 Agent」。
+
+自动检测只读取本机默认端口上的模型清单与能力，不下载模型，不发起推理。只展示报告支持对话的模型，排除纯向量模型和带云端标记的条目。服务没有启动时，可以启动后点「重新检测」。
+
+「复测」会实际调用选定模型并显示最近一次结果和耗时。编辑连接沿用原有路由分配，需重新测试并填写原先使用的密钥。切换服务商或能力类型时请新建连接。编辑成功后，待执行的计划需重新提交。
+
 ## 在 Windows 上开始
 
 双击 [启动OmniRoute.cmd](启动OmniRoute.cmd)，访问 [本机工作台](http://127.0.0.1:8765)。首次从源码安装需要 uv 和 Node.js，脚本会创建 Python 3.12 环境并构建界面。已构建的工作区可以直接启动。退出时双击 [停止OmniRoute.cmd](停止OmniRoute.cmd)，服务会等待当前请求结束。
@@ -21,13 +29,15 @@ OmniRoute 是本地单用户的多模型对话与调度平台。平台管理计�
 | LLM 智能路由 | 依据候选模型的名称、类型、单价等信息选择一个执行者，默认自动执行。 |
 | 本地规则 | 依据附件、关键词和长度匹配。可自定义规则。默认弹窗确认，可逐阶段改派并记住选择。阶段间由平台传递前序文本产物。 |
 
-本地规则可以识别预定义流程。开放式拆分需要一个可输出 JSON 的文本模型。多任务默认最多同时执行 4 项。规划后与执行前会检查电脑资源，CPU 或内存占用达到 90%，或可用内存低于 2 GiB 时，界面要求选择继续并行或改用串行。串行只改变时间顺序，各子任务仍彼此独立。当前未测量 GPU 显存。
+本地规则可以识别预定义流程。开放式拆分需要一个可输出 JSON 的文本模型。多任务默认最多同时派发 4 项，底层模型服务仍可能自行排队。规划后与执行前会检查电脑资源，CPU 或内存占用达到 90%，或可用内存低于 2 GiB 时，界面要求选择继续并行或改用串行。串行只改变时间顺序，各子任务仍彼此独立。
+
+「多任务设置」每 5 秒刷新一次本机资源。能读取 NVIDIA 显存时，显示空闲显存最多的一张卡。涉及本机 Ollama 的多任务在该卡可用显存低于 1 GiB 或低于总量的 10% 时也会提示。这个阈值只做预警，无法保证任务一定装得下。驱动或监测库缺失时继续依据 CPU 和内存判断。
 
 同一会话默认提供前 6 轮历史，最多截取 12,000 字符，可按模型关闭，或在高级设置设为 0。含附件的历史轮次会跳过未获附件授权的模型。本轮并行子任务不互传结果。汇总模型可接收原始子任务文本，图片只报告完成状态。
 
 ## 接入范围
 
-文本和视觉使用 OpenAI 兼容的 Chat Completions，图片生成使用 Images Generations，本地模型可使用 Ollama 或 LM Studio 的兼容服务。预置地址供快速填写，服务商可用模型、区域和授权以实际账户为准。部分服务没有模型列表接口，可手动填写 ID。参见 [Gemini 兼容接口](https://ai.google.dev/gemini-api/docs/openai)、[Claude 兼容接口](https://docs.anthropic.com/en/api/openai-sdk) 和 [DeepSeek 接口](https://api-docs.deepseek.com/)。
+默认地址的本机 Ollama 使用[原生对话接口](https://docs.ollama.com/api/chat)和[结构化输出](https://docs.ollama.com/capabilities/structured-outputs)，请求关闭思考模式。部分模型可能不支持该选项。其他文本和视觉服务使用 OpenAI 兼容的 Chat Completions，图片生成使用 Images Generations。预置地址供快速填写，服务商可用模型、区域和授权以实际账户为准。部分服务没有模型列表接口，可手动填写 ID。参见 [Gemini 兼容接口](https://ai.google.dev/gemini-api/docs/openai)、[Claude 兼容接口](https://docs.anthropic.com/en/api/openai-sdk) 和 [DeepSeek 接口](https://api-docs.deepseek.com/)。
 
 本地软件适配 [Codex CLI](https://developers.openai.com/codex/noninteractive/) 与 [Claude Code](https://code.claude.com/docs/en/cli-reference)。需已登录并可从 PATH 找到可执行文件。使用隔离临时目录，Codex 使用只读沙箱，Claude Code 关闭工具。当前不支持写入实际项目或交互式授权。CLI 自身的配置和权限仍需在本机管理。
 
@@ -37,7 +47,8 @@ OmniRoute 是本地单用户的多模型对话与调度平台。平台管理计�
 - Windows 密钥由当前用户的 DPAPI 保护。配置、历史、结果和调用统计位于 `.local/omni.sqlite`，会话内容以明文保存在本机。导出的 JSON 也包含对话内容，请妥善保管。原始附件不写入会话库，模型回答可能包含附件信息。
 - 单独重试仅适用于最近一轮不带附件的多任务。附带文件需要重新提交。停止本地请求后，上游可能仍会计费。文本 API 可配置重试与备用模型，图片生成和 CLI 不自动重放。
 - 「调用与费用」展示最近 1,000 次调用，未报告的用量和未配置的费用显示为未知。按输入输出的百万 Token 单价估算，账单以服务商为准。
-- 自动化测试使用临时数据库和本地模拟模型。没有使用个人云端额度或已登录 CLI 进行付费验收。各服务商及不同 CLI 版本需要通过实际连接测试。
+- 默认回归使用临时数据库与模拟服务。另已使用本机 Qwen3.5 2B 验证连接、智能路由、图片理解、任务拆分、流式执行及汇总。没有使用个人云端额度或已登录 CLI 进行付费验收。
+- 子任务全为单个数值时，平台比较汇总中的数值序列，发现不一致会改为逐项展示原始结果。该检查不校验计算过程或自然语言结论。
 
 ## 从源码运行和测试
 
@@ -52,5 +63,7 @@ npm --prefix frontend run build
 npm --prefix frontend test
 .venv\Scripts\python.exe -X utf8 serve.py
 ```
+
+要额外验证真实本机模型，启动 Ollama，在当前终端设置 `$env:OMNI_TEST_LOCAL='qwen3.5:2b'`，运行 `.venv\Scripts\python.exe -X utf8 -m pytest -qs backend/tests/test_live_ollama.py`。该测试要求模型已经安装，使用临时数据库，资源紧张时停止。
 
 日常开发在 `dev` 集成，在 `test` 验收，稳定版本进入 `main`。详见 [产品约定](docs/PRD.md)、[界面设计](docs/DESIGN.md) 和 [系统设计](docs/ARCHITECTURE.md)。

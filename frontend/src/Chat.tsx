@@ -481,7 +481,8 @@ export function Chat({
             <div className="warn">
               <strong>电脑资源紧张，是否改用串行？</strong>
               <p>
-                CPU {res.cpu}% · 内存占用 {res.memory}% · 可用 {res.free} GB
+                CPU {res.cpu}% · 内存占用 {res.memory}% · 可用 {res.free} GiB
+                {res.gpu && " · 显存可用 " + res.gpu.free + " GiB"}
               </p>
               继续并行可能影响其他应用。串行将依次执行各项任务。
             </div>

@@ -8,3 +8,4 @@ pytest>=8,<10
 ruff>=0.11
 python-multipart>=0.0.20
 pypdf>=5,<10
+nvidia-ml-py>=12,<15

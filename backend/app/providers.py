@@ -9,6 +9,7 @@ import uuid
 import httpx
 
 from .store import put, reveal
+from . import ollama
 
 
 class Failure(Exception):
@@ -85,6 +86,13 @@ async def request(agent, prompt, picture, usage, emit):
         return await cli(agent, prompt)
     key = agent["key"] if "key" in agent else reveal(agent["id"], agent["cipher"])
     headers = {"Authorization": "Bearer " + key} if key else {}
+    if ollama.native(agent):
+        try:
+            return await ollama.chat(agent, prompt, picture, usage, emit, headers)
+        except OverflowError:
+            raise Failure("Ollama 上下文已满，请减少历史轮数或缩短输入")
+        except ValueError:
+            raise Failure("Ollama 未完整返回结果，请检查模型能力和本机资源")
     url = agent["url"].rstrip("/")
     body = {"model": agent["model"]}
     async with httpx.AsyncClient(headers=headers, timeout=None) as client:
@@ -161,6 +169,8 @@ async def call(a, prompt, role, timeout, chat="", picture="", emit=None):
             f"服务返回 HTTP {e.response.status_code}，请检查密钥、模型 ID、地址和配额"
         )
     except httpx.RequestError:
+        if ollama.native(a):
+            raise Failure("无法连接本机 Ollama，请先启动 Ollama 服务")
         raise Failure("无法连接，请检查服务地址和网络")
     except Failure:
         raise

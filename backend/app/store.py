@@ -183,4 +183,7 @@ def agents():
 
 
 def public(a):
-    return {k: v for k, v in a.items() if k != "cipher"}
+    return {
+        **{k: v for k, v in a.items() if k != "cipher"},
+        "hasKey": bool(a.get("cipher")),
+    }

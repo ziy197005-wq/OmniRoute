@@ -32,6 +32,8 @@ export const catalog: Record<string, string[]> = {
 };
 export type Agent = {
   id: string;
+  hasKey?: boolean;
+  health?: { ok: boolean; at: number; elapsed?: number; error?: string };
   name: string;
   provider: string;
   kind: string;
@@ -96,6 +98,7 @@ export type Task = {
   elapsed?: number;
 };
 export type Resources = {
+  gpu?: { free: number; total: number; low: boolean };
   cpu: number;
   free: number;
   memory: number;

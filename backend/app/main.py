@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from pypdf import PdfReader
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import routing
+from . import routing, ollama
 from .providers import Failure, call
 from .store import (
     ROOT,
@@ -111,8 +111,34 @@ def clean(cache):
             cache.pop(k, None)
 
 
+@app.get("/api/local")
+async def local():
+    try:
+        async with asyncio.timeout(8):
+            return {"online": True, "models": await ollama.inventory()}
+    except (
+        TimeoutError,
+        httpx.HTTPError,
+        KeyError,
+        TypeError,
+        ValueError,
+        AttributeError,
+    ):
+        return {"online": False, "models": []}
+
+
 @app.post("/api/models")
 async def discover(c: Connection):
+    if ollama.native(c.model_dump()):
+        result = await local()
+        if not result["online"]:
+            raise Failure("请先启动本机 Ollama 服务")
+        if not result["models"]:
+            raise Failure("本机 Ollama 中还没有支持对话的模型")
+        return {
+            "models": [m["model"] for m in result["models"]],
+            "details": result["models"],
+        }
     if c.kind in ("codex", "claude"):
         raise Failure("CLI 请使用本地模型名称")
     headers = {"Authorization": "Bearer " + c.key} if c.key else {}
@@ -134,23 +160,49 @@ async def discover(c: Connection):
     raise Failure("未能读取模型列表，请核对地址和密钥，或手动填写模型 ID")
 
 
-@app.post("/api/test")
-async def test(c: Connection):
-    clean(tickets)
+async def probe(agent):
+    start = time.monotonic()
     await call(
-        c.model_dump(),
-        "Reply only OK" if c.kind != "image" else "A single blue dot on white",
+        agent,
+        "Reply only OK" if agent["kind"] != "image" else "A single blue dot on white",
         "测试",
         settings().timeout,
     )
+    return {
+        "ok": True,
+        "at": time.time(),
+        "elapsed": round(time.monotonic() - start, 2),
+    }
+
+
+@app.post("/api/agents/{id}/check")
+async def recheck(id: str):
+    agent = get("agent", id)
+    if not agent:
+        raise Failure("连接已移除")
+    try:
+        health = await probe(agent)
+    except Failure as e:
+        health = {"ok": False, "at": time.time(), "error": str(e)}
+    if get("agent", id) != agent:
+        raise Failure("连接已变更，请刷新")
+    put("agent", id, {**agent, "health": health})
+    return health
+
+
+@app.post("/api/test")
+async def test(c: Connection):
+    clean(tickets)
+    health = await probe(c.model_dump())
     token = secrets.token_urlsafe()
-    tickets[token] = (time.monotonic() + 300, digest(c))
-    return dict(ticket=token)
+    tickets[token] = (time.monotonic() + 300, digest(c), health)
+    return dict(ticket=token, elapsed=health["elapsed"])
 
 
 class Save(BaseModel):
     connection: Connection
     ticket: str
+    replace: str = ""
 
 
 @app.post("/api/agents")
@@ -160,14 +212,37 @@ async def add(body: Save):
     proof = tickets.pop(body.ticket, None)
     if not proof or not hmac.compare_digest(proof[1], digest(c)):
         raise Failure("配置已变更或测试已过期，请重新测试连接")
-    if any(a["name"] == c.name for a in agents().values()):
+    if any(a["name"] == c.name and a["id"] != body.replace for a in agents().values()):
         raise Failure("名称已使用，请更换名称")
-    id = uuid.uuid4().hex
+    id = body.replace or uuid.uuid4().hex
+    previous = get("agent", id)
+    if body.replace:
+        if busy:
+            raise Failure("请在执行结束后修改连接")
+        if (
+            not previous
+            or previous["kind"] != c.kind
+            or previous["provider"] != c.provider
+        ):
+            raise Failure("连接不存在或能力类型已改变，请重新添加")
+        if previous["cipher"] and not c.key:
+            raise Failure("请重新输入 API Key 后测试")
     try:
         cipher = protect(id, c.key)
     except Exception:
         raise Failure("系统凭据保护不可用，未保存密钥")
-    put("agent", id, {**c.model_dump(exclude={"key"}), "id": id, "cipher": cipher})
+    put(
+        "agent",
+        id,
+        {
+            **c.model_dump(exclude={"key"}),
+            "id": id,
+            "cipher": cipher,
+            "health": proof[2],
+        },
+    )
+    if previous:
+        plans.clear()
     return dict(id=id)
 
 
@@ -327,6 +402,12 @@ async def plan(data: Input):
             t["agent"] = t["choices"][0]
     else:
         p = await routing.plan(s, models, data, item)
+    if any(
+        get("agent", id) != a
+        for id, a in models.items()
+        if id in s.pool or id in (s.router, s.planner, s.summary)
+    ):
+        raise Failure("连接在规划期间已变更，请重新提交")
     if len(plans) >= 24:
         plans.pop(next(iter(plans)))
     plans[p["id"]] = (time.monotonic() + 600, p, data, s, len(item["turns"]))
@@ -359,7 +440,7 @@ async def run(b: Run):
             raise Failure("模型未授权")
         t["agent"] = id
     if p["resources"] and b.decision not in ("parallel", "serial"):
-        r = await asyncio.to_thread(routing.resources)
+        r = await routing.snapshot(p["tasks"], models)
         if r["low"] or p["resources"]["low"]:
             return JSONResponse({"resources": r if r["low"] else p["resources"]}, 409)
     item = (

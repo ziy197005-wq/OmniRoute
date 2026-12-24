@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import {
   Plus,
   Trash2,
@@ -13,6 +13,8 @@ import {
   Workflow,
   ChartNoAxesCombined,
   Boxes,
+  RefreshCw,
+  Cpu,
 } from "lucide-react";
 import {
   api,
@@ -28,14 +30,67 @@ import {
   type Settings,
   type State,
   type Log,
+  type Resources,
 } from "./core";
+
+type LocalModel = { model: string; kind: string; size: number };
+type LocalState = { online: boolean; models: LocalModel[] };
+
+function SystemUsage() {
+  const [r, sample] = useState<Resources>();
+  useEffect(() => {
+    const get = () =>
+      api("resources")
+        .then(sample)
+        .catch(() => sample(undefined));
+    get();
+    const timer = setInterval(() => {
+      if (!document.hidden) get();
+    }, 5000);
+    return () => clearInterval(timer);
+  }, []);
+  if (!r) return null;
+  const meters = [
+    { label: "CPU", value: r.cpu, text: r.cpu + "%" },
+    { label: "内存", value: r.memory, text: r.free + " GiB 可用" },
+  ];
+  if (r.gpu)
+    meters.push({
+      label: "显存",
+      value: 100 * (1 - r.gpu.free / r.gpu.total),
+      text: r.gpu.free + " / " + r.gpu.total + " GiB 可用",
+    });
+  return (
+    <div className="usage">
+      <strong>
+        <Cpu />
+        本机资源
+      </strong>
+      <div>
+        {meters.map((m) => (
+          <div key={m.label}>
+            <header>
+              {m.label}
+              <small>{m.text}</small>
+            </header>
+            <progress aria-label={m.label} max="100" value={m.value} />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 function Connect({
   initial,
+  existing,
+  local,
   close,
   added,
 }: {
   initial: string;
+  existing?: Agent;
+  local?: LocalModel;
   close: () => void;
   added: (id: string) => Promise<void>;
 }) {
@@ -51,12 +106,42 @@ function Connect({
     priceIn: null as number | null,
     priceOut: null as number | null,
   });
-  const [form, set] = useState(preset(initial)),
+  const [form, set] = useState(() => {
+      const base = preset(initial);
+      if (existing) {
+        const { name, kind, model, history, files, url, priceIn, priceOut } =
+          existing;
+        return {
+          ...base,
+          name,
+          kind,
+          model,
+          history,
+          files,
+          url,
+          priceIn,
+          priceOut,
+        };
+      }
+      return local
+        ? { ...base, model: local.model, name: local.model, kind: local.kind }
+        : base;
+    }),
     [ticket, proof] = useState(""),
     [error, fail] = useState(""),
     [busy, wait] = useState(false);
   const cli = !!catalog[form.provider][2];
   const [models, list] = useState<string[]>([]);
+  const [details, describe] = useState<LocalModel[]>([]);
+  const [seconds, time] = useState(0);
+  useEffect(() => {
+    if (!ticket) return;
+    const ttl = setTimeout(() => {
+      proof("");
+      fail("测试结果已过期，请重新测试连接");
+    }, 300000);
+    return () => clearTimeout(ttl);
+  }, [ticket]);
   async function discover() {
     wait(true);
     fail("");
@@ -67,6 +152,7 @@ function Connect({
         model: form.model || "discovery",
       });
       list(result.models);
+      describe(result.details || []);
     } catch (e) {
       fail((e as Error).message);
     } finally {
@@ -74,7 +160,10 @@ function Connect({
     }
   }
   function change(fields: Partial<typeof form>) {
-    if ("url" in fields || "key" in fields || "provider" in fields) list([]);
+    if ("url" in fields || "key" in fields || "provider" in fields) {
+      list([]);
+      describe([]);
+    }
     set({ ...form, ...fields });
     proof("");
     fail("");
@@ -84,11 +173,16 @@ function Connect({
     fail("");
     try {
       if (save) {
-        const { id } = await api("agents", { connection: form, ticket });
+        const { id } = await api("agents", {
+          connection: form,
+          ticket,
+          replace: existing?.id,
+        });
         await added(id);
       } else {
         proof("");
         const res = await api("test", form);
+        time(res.elapsed);
         proof(res.ticket);
       }
     } catch (e) {
@@ -100,7 +194,7 @@ function Connect({
   }
   return (
     <Modal
-      title="添加 Agent"
+      title={existing ? "编辑连接" : "添加 Agent"}
       close={() => {
         if (!busy) close();
       }}
@@ -111,6 +205,7 @@ function Connect({
             服务商
             <select
               value={form.provider}
+              disabled={!!existing}
               onChange={(e) => change(preset(e.target.value))}
             >
               {Object.keys(catalog).map((k) => (
@@ -142,7 +237,11 @@ function Connect({
               <input
                 autoComplete="new-password"
                 type="password"
-                placeholder="本机无鉴权服务可留空"
+                placeholder={
+                  existing?.hasKey
+                    ? "请重新填写密钥，不回显原密钥"
+                    : "本机无鉴权服务可留空"
+                }
                 value={form.key}
                 onChange={(e) => change({ key: e.target.value.trim() })}
               />
@@ -155,7 +254,23 @@ function Connect({
                 可用模型
                 <select
                   value={models.includes(form.model) ? form.model : ""}
-                  onChange={(e) => change({ model: e.target.value })}
+                  onChange={(e) => {
+                    const model = e.target.value;
+                    const item = details.find((x) => x.model === model);
+                    change(
+                      item && !existing
+                        ? {
+                            model,
+                            kind: item.kind,
+                            name:
+                              form.name === form.provider ||
+                              form.name === form.model
+                                ? model
+                                : form.name,
+                          }
+                        : { model },
+                    );
+                  }}
                 >
                   <option value="">从 {models.length} 个模型中选择</option>
                   {models.map((id) => (
@@ -182,6 +297,7 @@ function Connect({
               模型能力
               <select
                 value={form.kind}
+                disabled={!!existing}
                 onChange={(e) => change({ kind: e.target.value })}
               >
                 {["chat", "vision", "image"].map((x) => (
@@ -225,9 +341,11 @@ function Connect({
           </div>
         </details>
         <small>
-          {cli
-            ? "使用本机 CLI 登录状态，在临时目录以受限模式执行。"
-            : "请核对服务地址。密钥仅通过系统凭据保护后保存。"}
+          {local
+            ? "已从本机 Ollama 读取模型能力。请先测试，再保存连接。"
+            : cli
+              ? "使用本机 CLI 登录状态，在临时目录以受限模式执行。"
+              : "请核对服务地址。密钥仅通过系统凭据保护后保存。"}
           测试会发起真实{form.kind === "image" ? "图片生成" : "模型"}
           请求，可能产生费用。
         </small>
@@ -235,13 +353,17 @@ function Connect({
         {ticket && (
           <div className="success">
             <Check />
-            连接成功，5 分钟内可保存
+            连接成功 · {seconds} 秒，5 分钟内可保存
           </div>
         )}
         <footer>
           <button
             onClick={() => submit(false)}
-            disabled={!form.name.trim() || (!cli && (!form.model || !form.url))}
+            disabled={
+              !form.name.trim() ||
+              (!cli && (!form.model || !form.url)) ||
+              (!!existing?.hasKey && !form.key)
+            }
           >
             {busy ? <LoaderCircle className="spin" /> : <FlaskConical />}
             测试连接
@@ -251,7 +373,7 @@ function Connect({
             disabled={!ticket}
             onClick={() => submit(true)}
           >
-            保存 Agent
+            {existing ? "保存修改" : "保存 Agent"}
           </button>
         </footer>
       </fieldset>
@@ -375,6 +497,108 @@ export function Control({
     pool = all.filter((a) => s.pool.includes(a.id)),
     text = all.filter((a) => a.kind !== "image");
   const empty = !all.length;
+  const [runtime, detected] = useState<LocalState>();
+  const [scanning, scan] = useState(false);
+  const [local, chooseLocal] = useState<LocalModel>();
+  const [existing, modify] = useState<Agent>();
+  const [testing, testId] = useState("");
+  async function inspect() {
+    scan(true);
+    try {
+      detected(await api("local"));
+    } catch {
+      detected({ online: false, models: [] });
+    } finally {
+      scan(false);
+    }
+  }
+  useEffect(() => {
+    inspect();
+  }, []);
+  function closeForm() {
+    chooseLocal(undefined);
+    modify(undefined);
+    add("");
+  }
+  async function checkConnection(a: Agent) {
+    if (
+      !confirm(
+        "向 " +
+          a.name +
+          " 发起真实" +
+          (a.kind === "image" ? "图片生成" : "模型") +
+          "测试？这可能产生费用。",
+      )
+    )
+      return;
+    testId(a.id);
+    try {
+      const h = await api("agents/" + a.id + "/check", {});
+      await refresh();
+      notice(h.ok ? "测试通过，用时 " + h.elapsed + " 秒" : h.error);
+    } catch (e) {
+      notice((e as Error).message);
+    } finally {
+      testId("");
+    }
+  }
+  const found =
+    runtime?.models.filter(
+      (m) =>
+        !all.some(
+          (a) =>
+            a.provider === "Ollama" &&
+            a.model === m.model &&
+            a.url === catalog.Ollama[1],
+        ),
+    ) || [];
+  const localPanel = (
+    <div className="localPanel">
+      <header>
+        <strong>
+          <Icon name="Ollama" size={22} />
+          本机 Ollama
+        </strong>
+        <button className="bare" onClick={inspect} disabled={scanning}>
+          <RefreshCw className={scanning ? "spin" : ""} />
+          重新检测
+        </button>
+      </header>
+      {!runtime?.online ? (
+        <small>
+          {scanning
+            ? "正在检测本机服务…"
+            : "未连接。启动本机 Ollama 后重新检测。"}
+        </small>
+      ) : !found.length ? (
+        <small>
+          {runtime.models.length
+            ? "已接入全部本机对话模型。"
+            : "未检测到本机对话模型。"}
+        </small>
+      ) : (
+        found.map((m) => (
+          <div className="localModel" key={m.model}>
+            <div>
+              <strong>{m.model}</strong>
+              <small>
+                {kinds[m.kind]} · {(m.size / 2 ** 30).toFixed(1)} GiB
+              </small>
+            </div>
+            <button
+              onClick={() => {
+                chooseLocal(m);
+                add("Ollama");
+              }}
+            >
+              <Plus />
+              接入本机模型
+            </button>
+          </div>
+        ))
+      )}
+    </div>
+  );
   function updatePool(ids: string[]) {
     const keep = (k: string) => (ids.includes(k) ? k : "");
     patch({
@@ -390,12 +614,17 @@ export function Control({
   }
   async function added(id: string) {
     const next = await refresh();
+    if (existing) {
+      closeForm();
+      notice("连接已更新，原路由分配已保留");
+      return;
+    }
     const agent = next.agents.find((a) => a.id === id)!;
     patch({
       pool: [...s.pool, id],
       router: s.router || (agent.kind !== "image" ? id : ""),
     });
-    add("");
+    closeForm();
     go(0);
     notice("已添加到调度名单，请保存配置");
   }
@@ -580,6 +809,7 @@ export function Control({
                     : "尚未选择执行模型，请编辑调度名单。"}
                 </div>
               )}
+              {empty && found.length > 0 && localPanel}
               {empty && providers}
             </section>
             {!s.smart && (
@@ -683,7 +913,7 @@ export function Control({
               </button>
             </header>
             {all.map((a) => (
-              <div key={a.id} className="row">
+              <div key={a.id} className="row agentRow">
                 <Icon name={a.provider} size={28} />
                 <div className="grow">
                   <strong>{a.name}</strong>
@@ -692,14 +922,48 @@ export function Control({
                     {a.history ? "允许历史" : "无历史"} ·{" "}
                     {a.files ? "允许附件" : "无附件"}
                   </small>
+                  {a.health && (
+                    <small className={a.health.ok ? "success" : "error"}>
+                      {a.health.ok
+                        ? "上次测试通过 · " + a.health.elapsed + " 秒"
+                        : a.health.error}{" "}
+                      · {new Date(a.health.at * 1000).toLocaleString()}
+                    </small>
+                  )}
                 </div>
-                <button
-                  className="bare"
-                  title="删除连接"
-                  onClick={() => remove(a)}
-                >
-                  <Trash2 />
-                </button>
+                <div className="agentActions">
+                  <button
+                    onClick={() => checkConnection(a)}
+                    disabled={!!testing}
+                  >
+                    {testing === a.id ? (
+                      <LoaderCircle className="spin" />
+                    ) : (
+                      <FlaskConical />
+                    )}
+                    复测
+                  </button>
+                  <button
+                    className="bare"
+                    aria-label={"编辑连接 " + a.name}
+                    title="编辑连接"
+                    disabled={!!testing}
+                    onClick={() => {
+                      modify(a);
+                      add(a.provider);
+                    }}
+                  >
+                    <PencilLine />
+                  </button>
+                  <button
+                    className="bare"
+                    title="删除连接"
+                    disabled={!!testing}
+                    onClick={() => remove(a)}
+                  >
+                    <Trash2 />
+                  </button>
+                </div>
               </div>
             ))}
             {empty && (
@@ -707,6 +971,7 @@ export function Control({
                 暂无连接。选择下方服务商，或添加兼容 OpenAI 接口的自定义服务。
               </p>
             )}
+            {localPanel}
             <section>
               <h3>快速接入</h3>
               {providers}
@@ -720,6 +985,7 @@ export function Control({
         {tab === 2 && (
           <>
             <h3>任务拆分与执行</h3>
+            <SystemUsage />
             {choose(
               "planner",
               "拆分模型",
@@ -730,7 +996,8 @@ export function Control({
             {num("concurrency", "最大并发数", 2, 16)}
             {num("maximum", "最大子任务数", 2, 20)}
             <p className="hint">
-              默认并行执行。CPU 或内存紧张时，你可以选择继续并行或改用串行。
+              默认并行派发。CPU、内存或本机 Ollama
+              所需显存紧张时，可继续并行或改用串行。模型服务可能自行排队。
             </p>
             <section>
               <h3>结果展示</h3>
@@ -821,7 +1088,13 @@ export function Control({
         </Modal>
       )}
       {adding && (
-        <Connect initial={adding} close={() => add("")} added={added} />
+        <Connect
+          initial={adding}
+          close={closeForm}
+          existing={existing}
+          local={local}
+          added={added}
+        />
       )}
     </div>
   );

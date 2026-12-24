@@ -42,7 +42,7 @@ async def chat(r: Request):
     if data.get("stream"):
 
         async def chunks():
-            for part in ["执行完成", text[-18:]]:
+            for part in ["执行完成", text]:
                 yield (
                     "data: "
                     + json.dumps(dict(choices=[dict(delta=dict(content=part))]))

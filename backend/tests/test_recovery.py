@@ -12,9 +12,9 @@ def test_retry_isolation_and_summary(client, monkeypatch):
 
     async def fail_once(a, prompt, picture, usage, emit):
         attempts.append(prompt)
-        if prompt == "step0":
+        if prompt.endswith("step0"):
             return "private-first"
-        if "根据以下子任务" in prompt:
+        if "已完成的独立任务" in prompt:
             return "summary"
         if len(attempts) == 2:
             raise providers.Failure("busy")
@@ -31,7 +31,11 @@ def test_retry_isolation_and_summary(client, monkeypatch):
     retry = c.post("/api/plan", json=dict(text="retry", retry=1, chat=p["chat"])).json()
     result = execute(retry)
     assert result["summary"] == "summary"
-    assert attempts[:3] == ["step0", "step1", "step1"]
+    assert attempts[:3] == [
+        "独立任务：0\nstep0",
+        "独立任务：1\nstep1",
+        "独立任务：1\nstep1",
+    ]
     assert "private-first" in attempts[3]
 
 
