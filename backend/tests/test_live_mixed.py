@@ -1,14 +1,17 @@
 """Optional loopback-only integration across the native and CLI adapters."""
 
-import os
 import hashlib
+import os
+
 import pytest
+
+from backend.app import providers
 
 
 @pytest.mark.skipif(
     not os.getenv("OMNI_TEST_MIXED"), reason="requires local Codex CLI and Ollama"
 )
-def test_mixed_local(client):
+def test_mixed_local(client, monkeypatch):
     model = os.environ["OMNI_TEST_MIXED"]
 
     def post(path, **body):
@@ -38,6 +41,14 @@ def test_mixed_local(client):
     )
     ids = [t["agent"] for t in p["tasks"]]
     assert set(ids) == {native, cli}
+    inputs = {}
+    request = providers.request
+
+    async def record(agent, prompt, *args):
+        inputs[agent["id"]] = prompt
+        return await request(agent, prompt, *args)
+
+    monkeypatch.setattr(providers, "request", record)
     print(p["resources"])
     result = client.post("/api/run", json=dict(id=p["id"], agents=ids))
     serial = result.status_code == 409
@@ -50,8 +61,17 @@ def test_mixed_local(client):
     turn = client.get("/api/chats/" + p["chat"]).json()["turns"][0]
     assert turn["serial"] == serial
     assert all(t["status"] == "done" for t in turn["tasks"])
-    print([(t["name"], t["title"], t["output"][:40]) for t in turn["tasks"]])
-    assert sorted(t["output"].strip() for t in turn["tasks"]) == ["5", "9"]
+    expected = {"2+3": "5", "4+5": "9"}
+    results = {}
+    for task, completed in zip(p["tasks"], turn["tasks"], strict=True):
+        assert task["agent"] == completed["agent"]
+        prompt = inputs[task["agent"]]
+        print(completed["name"], repr(prompt), "=>", completed["output"][:40])
+        assert task["title"] in prompt and task["instruction"] in prompt
+        expressions = [x for x in expected if x in prompt.replace(" ", "")]
+        assert len(expressions) == 1
+        results[expressions[0]] = completed["output"].strip()
+    assert results == expected
     before = "value = 1\n"
     f = dict(path="demo.py", digest=hashlib.sha256(before.encode()).hexdigest())
     project = dict(id="fixture", name="Sample", files=[f], target=0)
