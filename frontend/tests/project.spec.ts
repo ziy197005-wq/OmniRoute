@@ -54,7 +54,11 @@ test("项目授权、改派、差异确认、写入与撤销", async ({ page, re
   await expect(page.getByText("credentials.json")).toHaveCount(0);
   await page.getByLabel("允许提出修改的文件").selectOption("demo.py");
   await btn("使用所选文件").click();
+  // The dialog stays modal while the browser reads and fingerprints the file.
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(btn("Sample · 1 个文件 · 生成修改建议")).toBeVisible();
   await page.getByLabel("输入任务").fill("将 value 改为 2");
+  await expect(btn("发送")).toBeEnabled();
   await btn("发送").click();
   const dialog = page.getByRole("dialog");
   await expect(btn("确认并执行")).toBeDisabled();
