@@ -17,7 +17,17 @@ from pydantic import BaseModel, Field
 from pypdf import PdfReader
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import routing, ollama, workspace, performance, jobs, backups, inspection
+from . import (
+    routing,
+    ollama,
+    workspace,
+    performance,
+    jobs,
+    backups,
+    inspection,
+    budget,
+    providers,
+)
 from .providers import Failure, call
 from .store import (
     ROOT,
@@ -62,6 +72,12 @@ async def guard(req: Request, next_call):
     res.headers["Content-Security-Policy"] = (
         "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"
     )
+    if req.url.path.startswith("/assets/verify.worker-") and req.url.path.endswith(
+        ".js"
+    ):
+        res.headers["Content-Security-Policy"] = (
+            "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'"
+        )
     return res
 
 
@@ -89,12 +105,14 @@ def listing():
 @app.get("/api/state")
 def state():
     models = agents()
+    s = settings()
     logs = all_items("log", 1000)
     return dict(
         agents=[public(a) for a in models.values()],
         profiles=performance.profiles(models, logs),
         weights=performance.WEIGHTS,
-        settings=settings(),
+        settings=s,
+        budget=budget.report(s),
         chats=listing(),
         logs=logs,
     )
@@ -266,6 +284,10 @@ def validate(s):
         raise Failure("请选择汇总模型")
     if s.fallback and s.fallback not in s.pool:
         raise Failure("请检查备用模型")
+    if len(set(s.extraFallbacks)) != len(s.extraFallbacks) or any(
+        key not in s.pool or key == s.fallback for key in s.extraFallbacks
+    ):
+        raise Failure("备用模型必须在调度名单中且不能重复")
     if sorted(r.type for r in s.rules if r.type != "custom") != sorted(
         r.type for r in Settings().rules
     ):
@@ -322,6 +344,7 @@ async def delete_agent(id: str):
 
         keyring.delete_password("OmniRoute", id)
     s.pool = [k for k in s.pool if k != id]
+    s.extraFallbacks = [k for k in s.extraFallbacks if k != id]
     for n in ["router", "planner", "summary", "fallback"]:
         if getattr(s, n) == id:
             setattr(s, n, "")
@@ -475,6 +498,7 @@ def compare_batch(body: workspace.BatchComparison):
 @app.post("/api/plan")
 async def plan(data: Input):
     clean(plans)
+    providers.check_budget(settings())
     if data.queueId:
         jobs.check(data, busy)
     if data.project and (
@@ -551,6 +575,7 @@ async def run(b: Run):
     models = agents()
     if s != settings():
         raise Failure("设置已变更，请重新规划")
+    providers.check_budget(s)
     if len(b.agents) != len(p["tasks"]):
         raise Failure("计划不完整")
     for i, (id, t) in enumerate(zip(b.agents, p["tasks"])):
@@ -558,6 +583,7 @@ async def run(b: Run):
             continue
         if id not in t["choices"] or id not in models or id not in s.pool:
             raise Failure("模型未授权")
+        t["pinned"] = t["agent"] != id
         t["agent"] = id
     workspace.authorize(
         data.project, b.grant, p["tasks"], models, s, p["mode"] == "multi"

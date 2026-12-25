@@ -27,6 +27,7 @@ class Config(BaseModel):
 def refs(s):
     return set(
         s.pool
+        + s.extraFallbacks
         + [s.router, s.summary, s.planner, s.fallback]
         + [k for r in s.rules for k in (r.agent, r.backup)]
     ) - {""}
@@ -77,6 +78,7 @@ def resolve(body):
         return mapping[id] if id else ""
 
     s.pool = [mapped(k) for k in s.pool]
+    s.extraFallbacks = [mapped(k) for k in s.extraFallbacks]
     for name in ("router", "planner", "summary", "fallback"):
         setattr(s, name, mapped(getattr(s, name)))
     for rule in s.rules:

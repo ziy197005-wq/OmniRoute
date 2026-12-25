@@ -10,7 +10,7 @@ import {
   Trash2,
   PencilLine,
 } from "lucide-react";
-import { Modal, api, type Agent } from "./core";
+import { Modal, Pick, api, type Agent } from "./core";
 
 type Draft = { text: string; agent: string; multi: boolean };
 export type Job = Draft & {
@@ -22,6 +22,195 @@ export type Job = Draft & {
 type Template = Job & { title: string };
 type Workflow = { id: string; title: string; jobs: Job[] };
 const workflowKey = "omni.workflows.1";
+function newNode(): Job {
+  return {
+    id: crypto.randomUUID(),
+    text: "",
+    agent: "",
+    multi: false,
+    after: [],
+  };
+}
+
+function Designer({
+  initial,
+  pool,
+  warning,
+  close,
+  save,
+}: {
+  initial: Workflow;
+  pool: Agent[];
+  warning: string;
+  close: () => void;
+  save: (w: Workflow) => void;
+}) {
+  const [title, rename] = useState(initial.title);
+  const [jobs, setJobs] = useState<Job[]>(() => {
+    const nodes: Job[] = [];
+    for (const j of initial.jobs) {
+      const after = nodes
+        .filter((n) => j.after?.includes(n.id))
+        .map((n) => n.id);
+      nodes.push({
+        ...j,
+        id:
+          j.id && !nodes.some((n) => n.id === j.id)
+            ? j.id
+            : crypto.randomUUID(),
+        after,
+      });
+    }
+    return nodes.length ? nodes : [newNode()];
+  });
+  const [active, select] = useState(0),
+    [linking, link] = useState(false);
+  const item = jobs[active];
+  function patch(change: Partial<Job>) {
+    setJobs(jobs.map((job, i) => (i === active ? { ...job, ...change } : job)));
+  }
+  function toggle(i: number) {
+    if (i >= active) return;
+    const after = new Set(item.after);
+    const key = jobs[i].id;
+    if (after.has(key)) after.delete(key);
+    else after.add(key);
+    patch({ after: jobs.filter((j) => after.has(j.id)).map((j) => j.id) });
+  }
+  function remove() {
+    if (
+      jobs.some((j) => j.after?.includes(item.id)) &&
+      !confirm("删除该任务并解除相关依赖？")
+    )
+      return;
+    setJobs(
+      jobs
+        .filter((j) => j !== item)
+        .map((j) => ({ ...j, after: j.after?.filter((k) => k !== item.id) })),
+    );
+    select(Math.max(0, active - 1));
+    link(false);
+  }
+  const invalid = jobs.findIndex(
+    (j) =>
+      !j.text.trim() ||
+      j.text.length > 60000 ||
+      (j.agent && !pool.some((a) => a.id === j.agent)),
+  );
+  return (
+    <Modal title="工作流编辑器" close={close}>
+      <label>
+        工作流名称
+        <input
+          maxLength={45}
+          value={title}
+          onChange={(e) => rename(e.target.value)}
+          placeholder="给这组任务命名"
+        />
+      </label>
+      <div className="flowDesigner">
+        <div>
+          <div className="queueTitle">
+            <strong>{jobs.length} 项任务</strong>
+            <button
+              disabled={!active}
+              aria-pressed={linking}
+              onClick={() => link(!linking)}
+            >
+              {linking ? "完成连线" : "连接前置任务"}
+            </button>
+            <button
+              disabled={jobs.length >= 50}
+              onClick={() => {
+                setJobs([...jobs, newNode()]);
+                select(jobs.length);
+                link(false);
+              }}
+            >
+              添加节点
+            </button>
+          </div>
+          <Dependencies
+            jobs={jobs}
+            active={active}
+            onNode={(i) => (linking ? toggle(i) : select(i))}
+          />
+          <small>
+            {linking
+              ? "点选序号更小的节点作为前置任务，再点一次可解除连线。"
+              : "点击节点编辑。箭头表示执行顺序，任务之间不传递答案。"}
+          </small>
+        </div>
+        <div className="nodeEditor">
+          <header>
+            <strong>任务 #{active + 1}</strong>
+            <button
+              disabled={jobs.length === 1}
+              className="link"
+              onClick={remove}
+            >
+              删除节点
+            </button>
+          </header>
+          <textarea
+            aria-label="节点任务"
+            maxLength={60000}
+            value={item.text}
+            rows={4}
+            placeholder="输入独立的任务内容"
+            onChange={(e) => patch({ text: e.target.value })}
+          />
+          <Pick
+            label="节点执行者"
+            list={pool}
+            id={item.agent}
+            set={(agent) => patch({ agent, multi: false })}
+            placeholder={item.multi ? "自动拆分" : "跟随路由"}
+          />
+          <label>
+            <input
+              type="checkbox"
+              checked={item.multi}
+              onChange={(e) => patch({ multi: e.target.checked, agent: "" })}
+            />
+            多任务拆分
+          </label>
+          {active > 0 && (
+            <div>
+              <strong>前置任务</strong>
+              <div className="flowParents">
+                {jobs.slice(0, active).map((j, i) => (
+                  <button
+                    key={j.id}
+                    title={j.text}
+                    aria-pressed={!!item.after?.includes(j.id)}
+                    onClick={() => toggle(i)}
+                  >
+                    #{i + 1}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+      {invalid !== -1 && (
+        <small>请检查任务 #{invalid + 1} 的内容和执行者。</small>
+      )}
+      {warning && <p className="error">{warning}</p>}
+      <footer>
+        <button onClick={close}>取消</button>
+        <button
+          className="primary"
+          disabled={!title.trim() || invalid !== -1}
+          onClick={() => save({ id: initial.id, title: title.trim(), jobs })}
+        >
+          保存工作流
+        </button>
+      </footer>
+    </Modal>
+  );
+}
 function loadWorkflows(): Workflow[] {
   try {
     const rows = JSON.parse(localStorage.getItem(workflowKey) || "[]");
@@ -163,8 +352,16 @@ export function useQueue() {
   };
 }
 
-function Dependencies({ jobs }: { jobs: Job[] }) {
-  if (!jobs.some((j) => j.after?.length)) return null;
+function Dependencies({
+  jobs,
+  active,
+  onNode,
+}: {
+  jobs: Job[];
+  active?: number;
+  onNode?: (i: number) => void;
+}) {
+  if (!onNode && !jobs.some((j) => j.after?.length)) return null;
   const points = new Map<string, { x: number; y: number }>();
   const slots = new Map<number, number>();
   for (const j of jobs) {
@@ -181,7 +378,7 @@ function Dependencies({ jobs }: { jobs: Job[] }) {
       <svg
         width={width}
         height={height}
-        role="img"
+        role={onNode ? "group" : "img"}
         aria-label="任务依赖图，箭头指向后续任务"
       >
         <defs>
@@ -218,13 +415,28 @@ function Dependencies({ jobs }: { jobs: Job[] }) {
             ? "var(--red)"
             : "var(--accent)";
           return (
-            <g key={j.id} transform={`translate(${p.x},${p.y})`}>
+            <g
+              key={j.id}
+              transform={`translate(${p.x},${p.y})`}
+              role={onNode ? "button" : undefined}
+              tabIndex={onNode ? 0 : undefined}
+              aria-label={onNode ? "任务节点 " + (i + 1) : undefined}
+              aria-pressed={onNode ? active === i : undefined}
+              onClick={() => onNode?.(i)}
+              onKeyDown={(e) => {
+                if (onNode && (e.key === "Enter" || e.key === " ")) {
+                  e.preventDefault();
+                  onNode(i);
+                }
+              }}
+            >
               <title>{j.text.slice(0, 140)}</title>
               <rect
                 width={112}
                 height={32}
                 rx="8"
-                fill="var(--base)"
+                fill={active === i ? "var(--tint)" : "var(--base)"}
+                strokeWidth={active === i ? 2.5 : 1}
                 stroke={color}
               />
               <text x={7} y={20} fontSize="12" fill={color}>
@@ -267,12 +479,14 @@ export function Workflows({
   const [title, name] = useState("");
   const [editing, edit] = useState<Template>();
   const [flows, library] = useState(loadWorkflows);
+  const [editingFlow, design] = useState<Workflow>();
   const [flowName, rename] = useState("");
   const [warning, warn] = useState("");
   function saveFlows(rows: Workflow[]) {
     try {
       localStorage.setItem(workflowKey, JSON.stringify(rows));
       library(rows);
+      design(undefined);
       rename("");
       warn("");
     } catch {
@@ -492,7 +706,23 @@ export function Workflows({
           )}
         </Modal>
       )}
-      {q.panel === "queue" && (
+      {q.panel === "queue" && editingFlow && (
+        <Designer
+          initial={editingFlow}
+          pool={pool}
+          warning={warning}
+          close={() => {
+            design(undefined);
+            warn("");
+          }}
+          save={(value) => {
+            if (flows.some((f) => f.id !== value.id && f.title === value.title))
+              return warn("名称已使用，请换一个名称");
+            saveFlows([value, ...flows.filter((f) => f.id !== value.id)]);
+          }}
+        />
+      )}
+      {q.panel === "queue" && !editingFlow && (
         <Modal title="任务队列" close={() => q.open(null)}>
           <p>
             每项文本任务在独立新对话中按顺序执行，使用执行时的路由设置。需要确认时会停下来等你选择。暂停不打断已经发出的请求。
@@ -502,6 +732,20 @@ export function Workflows({
           </small>
           <div className="queueTitle">
             <strong>执行依赖</strong>
+            <button
+              className="link"
+              disabled={locked}
+              onClick={() => {
+                warn("");
+                design({
+                  id: crypto.randomUUID(),
+                  title: "",
+                  jobs: [newNode()],
+                });
+              }}
+            >
+              绘制工作流
+            </button>
             <button
               className="link"
               disabled={q.saving || busy || q.playing}
@@ -676,6 +920,17 @@ export function Workflows({
                       </p>
                     ))}
                   </details>
+                  <button
+                    disabled={locked}
+                    className="bare"
+                    aria-label={"编辑工作流 " + f.title}
+                    onClick={() => {
+                      warn("");
+                      design(f);
+                    }}
+                  >
+                    <PencilLine />
+                  </button>
                   <button
                     disabled={locked}
                     aria-label={"载入工作流 " + f.title}

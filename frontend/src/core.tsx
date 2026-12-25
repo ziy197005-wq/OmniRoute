@@ -72,6 +72,11 @@ export type Settings = {
   timeout: number;
   retries: number;
   fallback: string;
+  extraFallbacks: string[];
+  cooldown: number;
+  tokenBudget: number;
+  usdBudget: number;
+  stopBudget: boolean;
   rules: Rule[];
 };
 export type Log = {
@@ -87,6 +92,16 @@ export type Log = {
   cost: number | null;
 };
 export type State = {
+  budget: {
+    month: string;
+    tokens: number;
+    cost: number;
+    missingTokens: number;
+    missingCost: number;
+    warning: boolean;
+    reached: boolean;
+    blocked: boolean;
+  };
   weights: Record<string, number[]>;
   profiles: Record<
     string,
@@ -105,6 +120,7 @@ export type State = {
   logs: Log[];
 };
 export type Task = {
+  failover?: string[];
   toolPending?: boolean;
   tool?: { name: string; files: number };
   provider?: string;

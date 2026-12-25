@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from "react";
+import { Verification, verifyCandidate, type TestSpec } from "./Verification";
 import {
   FolderOpen,
   FolderPlus,
@@ -626,6 +627,8 @@ export function Proposal({
   tasks: Task[];
 }) {
   const [data, show] = useState<Preview[]>(),
+    [specs, setSpecs] = useState<Map<string, TestSpec>>(new Map()),
+    [verified, record] = useState(""),
     [saved, applied] = useState<Preview[]>([]),
     [checked, select] = useState<string[]>([]),
     [busy, wait] = useState(false),
@@ -635,6 +638,8 @@ export function Proposal({
     fail("");
     try {
       const list = await loadPreviews(project, tasks);
+      setSpecs(new Map());
+      record("");
       select(list.filter((x) => !x.report.problem).map((x) => x.path));
       show(list);
     } catch (e) {
@@ -647,6 +652,26 @@ export function Proposal({
     if (!files.length || busy) return;
     if (!undo && files.some((item) => item.report.problem))
       return fail("检查失败的文件不能写入");
+    const selected = files.filter((f) => specs.has(f.path));
+    const commands = selected.map((f) => {
+      const spec = specs.get(f.path)!;
+      return (
+        f.path +
+        " · " +
+        (spec.kind === "js" ? "QuickJS 执行脚本及断言" : "包含文本") +
+        "\n" +
+        spec.assertion
+      );
+    });
+    if (
+      !undo &&
+      selected.length &&
+      !confirm(
+        "批准本次验证并写入？\n以下检查会在写入前和写入后各执行一次。前测失败将阻止写入。\n\n" +
+          commands.join("\n\n"),
+      )
+    )
+      return;
     wait(true);
     fail("");
     const staged: { item: Preview; stream: FileSystemWritableFileStream }[] =
@@ -665,6 +690,14 @@ export function Proposal({
     try {
       const { root } = await find(project);
       await authorize(root as Access, "readwrite");
+      if (!undo)
+        for (const item of selected) {
+          try {
+            await verifyCandidate(item, specs.get(item.path)!);
+          } catch (e) {
+            throw Error(item.path + " · " + message(e) + "，未写入");
+          }
+        }
       // Stage every selected file first. Browsers commit each stream separately.
       for (const item of files) {
         const stream = await item.handle.createWritable({
@@ -683,6 +716,26 @@ export function Proposal({
       }
       applied(undo ? [] : files);
       show(undefined);
+      record("");
+      if (!undo) {
+        try {
+          for (const item of files) {
+            const value = await snapshot(item.handle, 120003);
+            if (value.text !== item.after || value.bom !== item.bom)
+              throw Error(item.path + " 内容已变化");
+            const report = await analyze(item.path, value.text);
+            if (report.problem) throw Error(item.path + " · " + report.problem);
+            const spec = specs.get(item.path);
+            if (spec) await verifyCandidate(item, spec);
+          }
+          record(
+            "写入后复核通过" +
+              (selected.length ? "，" + selected.length + " 项测试通过" : ""),
+          );
+        } catch (e) {
+          fail("文件已写入，但复核失败，请核对或撤销。" + message(e));
+        }
+      }
     } catch (e) {
       await Promise.allSettled(
         staged.slice(completed.length).map((x) => x.stream.abort()),
@@ -715,6 +768,7 @@ export function Proposal({
             撤销写入
           </button>
           <small>离开本次对话或刷新页面后将无法撤销。</small>
+          {verified && <small role="status">{verified}</small>}
         </>
       ) : (
         <button disabled={busy} onClick={preview}>
@@ -780,6 +834,20 @@ export function Proposal({
                   </span>
                 ))}
               </pre>
+              {checked.includes(item.path) && !item.report.problem && (
+                <Verification
+                  file={item}
+                  busy={busy}
+                  spec={specs.get(item.path)}
+                  change={(v) => {
+                    const next = new Map(specs);
+                    if (v) next.set(item.path, v);
+                    else next.delete(item.path);
+                    setSpecs(next);
+                    fail("");
+                  }}
+                />
+              )}
             </div>
           ))}
           {error && <p className="error">{error}</p>}
@@ -789,7 +857,13 @@ export function Proposal({
             </button>
             <button
               className="primary"
-              disabled={busy || !checked.length}
+              disabled={
+                busy ||
+                !checked.length ||
+                checked.some(
+                  (k) => specs.has(k) && !specs.get(k)!.assertion.trim(),
+                )
+              }
               onClick={() =>
                 commit(
                   data.filter((x) => checked.includes(x.path)),

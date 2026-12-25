@@ -7,8 +7,8 @@ import uuid
 import psutil
 
 from . import ollama, workspace, performance, inspection
-from .providers import Failure, call
-from .store import public, put, all_items
+from .providers import Failure, call, BudgetExceeded
+from .store import public, put, all_items, sql
 from .hardware import gpu_memory
 
 
@@ -332,6 +332,32 @@ type 可以为 simple、complex、code、vision（图片理解）、image（图�
     )
 
 
+def execution_order(task, s, models, fixed):
+    primary = task["agent"]
+    if fixed or task.get("pinned") or models[primary]["kind"] not in ("chat", "vision"):
+        return [primary], []
+    options = [primary]
+    for key in [task.get("backup"), s.fallback, *s.extraFallbacks]:
+        if key in task["choices"] and key in s.pool and key not in options:
+            options.append(key)
+    if not s.cooldown or len(options) == 1:
+        return options, []
+    states = {}
+    for agent, revision, ok in sql(
+        """SELECT json_extract(body,'$.agent'),json_extract(body,'$.revision'),json_extract(body,'$.ok')
+           FROM items WHERE kind='log' AND ts > ? AND json_extract(body,'$.role')='执行'
+           AND NOT coalesce(json_extract(body,'$.cancelled'),0)
+           ORDER BY ts DESC,rowid DESC""",
+        time.time() - s.cooldown,
+    ):
+        if agent in options and revision == models[agent].get("revision"):
+            states.setdefault(agent, ok)
+    ready = [k for k in options if states.get(k, True)]
+    if not ready:
+        return [primary], ["备用模型均在冷却，尝试原模型"]
+    return ready, [models[k]["name"] + " 冷却中" for k in options if k not in ready]
+
+
 async def execute(
     p, s, models, data, chat, serial, send, active, previous=None, grant=None, gate=None
 ):
@@ -416,15 +442,9 @@ async def execute(
                             + instruction
                         )
                     instruction += workspace.context(data.project, grant, t)
-                options = [t["agent"]]
-                backup = t["backup"] or s.fallback
-                if (
-                    p["mode"] != "manual"
-                    and not data.project
-                    and backup in t["choices"]
-                    and backup not in options
-                ):
-                    options.append(backup)
+                options, route = execution_order(
+                    t, s, models, p["mode"] == "manual" or data.project
+                )
                 error = ""
                 for id in options:
                     a = models[id]
@@ -457,6 +477,7 @@ async def execute(
                             provider=a["provider"],
                             name=a["name"],
                             agent=id,
+                            failover=list(route),
                             output="",
                             attempt=attempt + 1,
                         )
@@ -485,12 +506,15 @@ async def execute(
                                 execution=execution,
                             )
                             return
+                        except BudgetExceeded:
+                            raise
                         except Failure as e:
-                            error = str(e)
                             if a["kind"] not in ("chat", "vision"):
                                 raise
+                            error = str(e)
                             if attempt < s.retries:
                                 await asyncio.sleep(0.5 * (attempt + 1))
+                    route.append(a["name"] + " 调用失败")
                 raise Failure(error)
         except Failure as e:
             update(i, status="error", output=str(e))

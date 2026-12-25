@@ -53,6 +53,10 @@ async def chat(r: Request):
                     parts = [json.dumps({"src/a.py": "a = 2\n", "b.py": "b = 2\n"})]
             if "生成错误语法" in text:
                 parts = [chr(96) * 3 + "typescript\nconst a: = ;\n" + chr(96) * 3]
+            if "生成加法脚本" in text:
+                parts = [
+                    chr(96) * 3 + "js\nfunction add(a,b){return a+b;}\n" + chr(96) * 3
+                ]
             if data["model"] in ("fixture-east", "fixture-west"):
                 await asyncio.sleep(0.4 if data["model"] == "fixture-east" else 0.85)
                 parts = ["完成了", text.splitlines()[0]]
@@ -67,6 +71,8 @@ async def chat(r: Request):
                     + json.dumps(dict(choices=[dict(delta=dict(content=part))]))
                     + "\n\n"
                 )
+            if text == "模拟用量":
+                yield 'data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2}}\n\n'
             yield "data: [DONE]\n\n"
 
         return StreamingResponse(chunks(), media_type="text/event-stream")

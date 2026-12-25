@@ -1,7 +1,7 @@
 {
   "name": "omniroute",
   "private": true,
-  "version": "0.14.0",
+  "version": "0.15.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -10,8 +10,10 @@
   },
   "dependencies": {
     "@babel/parser": "7.29.21",
+    "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
     "@lobehub/icons-static-svg": "latest",
     "lucide-react": "^0.540.0",
+    "quickjs-emscripten-core": "0.32.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-markdown": "^10.1.0",

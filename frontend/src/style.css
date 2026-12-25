@@ -1372,6 +1372,49 @@ dialog:has(.changes) {
     gap: 4px;
   }
 }
+.limits progress {
+  width: 96%;
+  height: 8px;
+  accent-color: var(--accent);
+}
+.limits progress.near {
+  accent-color: var(--red);
+}
+.budgetAlert {
+  width: min(790px, 92%);
+  margin: 6px auto;
+  border-radius: 8px;
+  background: var(--warn);
+  padding: 8px 12px;
+  font-size: 13px;
+}
+.routeTrace {
+  color: var(--accent);
+}
+.verifyOptions {
+  margin: 0 0 16px;
+  padding: 10px 12px;
+  background: var(--panel);
+  border-radius: 8px;
+}
+.verifyOptions label {
+  margin: 0;
+  cursor: pointer;
+}
+.verifyOptions textarea,
+.verifyOptions select {
+  display: block;
+  width: 100%;
+  margin-top: 10px;
+}
+.verifyOptions textarea {
+  padding: 8px;
+  resize: vertical;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--text);
+  background: var(--base);
+}
 .workflowBar {
   display: flex;
   align-items: center;
@@ -1538,6 +1581,89 @@ dialog:has(.changes) {
   display: block;
   max-width: none;
   margin: 0 auto;
+}
+dialog:has(.flowDesigner) {
+  width: min(860px, 95vw);
+}
+.flowDesigner {
+  display: grid;
+  grid-template-columns: minmax(0, 1.38fr) minmax(240px, 1fr);
+  gap: 22px;
+  margin-top: 14px;
+}
+.flowDesigner .queueTitle {
+  margin-top: 0;
+  gap: 6px;
+}
+.flowDesigner .dependencyMap {
+  min-height: 190px;
+  max-height: 36vh;
+  display: grid;
+  align-items: center;
+  background-image: radial-gradient(var(--line) 1px, transparent 1px);
+  background-size: 14px 14px;
+}
+.flowDesigner g[role="button"] {
+  cursor: pointer;
+}
+.flowDesigner g[role="button"]:hover rect,
+.flowDesigner g[role="button"]:focus-visible rect {
+  fill: var(--pale);
+  stroke-width: 2px;
+}
+.flowDesigner button[aria-pressed="true"] {
+  background: var(--tint);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.nodeEditor {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+}
+.nodeEditor header {
+  margin: 0;
+}
+.nodeEditor textarea {
+  width: 100%;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--base);
+  color: var(--text);
+  resize: vertical;
+}
+.nodeEditor select {
+  width: 100%;
+  max-width: none;
+}
+.nodeEditor label,
+.flowParents {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.nodeEditor input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.flowParents {
+  margin-top: 6px;
+}
+.flowParents button {
+  padding: 5px 9px;
+}
+@media (max-width: 720px) {
+  .flowDesigner {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .flowDesigner .dependencyMap {
+    min-height: 90px;
+    max-height: 26vh;
+  }
 }
 .dependency .jobText {
   border-bottom: 1px solid var(--line);

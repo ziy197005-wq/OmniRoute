@@ -41,6 +41,9 @@ def analyze(path, text):
         if ext == "py":
             result["parser"] = "Python"
             tree = ast.parse(text)
+            # Compile the AST without executing it. This also catches errors
+            # such as return outside a function that ast.parse alone accepts.
+            compile(tree, "<project>", "exec", dont_inherit=True)
             result["symbols"] = [
                 f"{x.name} L{x.lineno}"
                 for x in ast.walk(tree)

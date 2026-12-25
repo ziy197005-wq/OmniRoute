@@ -8,7 +8,8 @@ import uuid
 
 import httpx
 
-from .store import put, reveal
+from .store import put, reveal, settings
+from . import budget
 from . import ollama
 
 
@@ -200,7 +201,18 @@ async def request(agent, prompt, picture, usage, emit):
             return obj["choices"][0]["message"]["content"]
 
 
+class BudgetExceeded(Failure):
+    pass
+
+
+def check_budget(s):
+    if s.stopBudget and (s.tokenBudget or s.usdBudget) and budget.report(s)["blocked"]:
+        raise BudgetExceeded("本月已达到预算，请在路由控制的高级设置中调整限额")
+
+
 async def call(a, prompt, role, timeout, chat="", picture="", emit=None):
+    if role != "测试":
+        check_budget(settings())
     start = time.time()
     clock = time.monotonic()
     usage = {}

@@ -13,6 +13,7 @@ import {
   FolderOpen,
 } from "lucide-react";
 import Markdown from "react-markdown";
+import { BudgetAlert } from "./Budget";
 import remarkGfm from "remark-gfm";
 import { Projects, contents, Proposal, targets, Report } from "./workspace";
 import { duration, Feedback, Timeline } from "./Performance";
@@ -224,6 +225,7 @@ export function Chat({
     } catch (e) {
       if (queued) queue.play(false);
       notice((e as Error).message);
+      refresh().catch(() => {});
       lock(false);
     }
   }
@@ -339,6 +341,7 @@ export function Chat({
       if (p.queued) queue.play(false);
       show(undefined);
       notice((e as Error).message);
+      refresh().catch(() => {});
     } finally {
       if (p.queued) await queue.reload();
       lock(false);
@@ -494,6 +497,11 @@ export function Chat({
                       {x.source}
                     </small>
                   )}
+                  {!!x.failover?.length && (
+                    <small className="routeTrace">
+                      {[...x.failover, x.name].join(" → ")}
+                    </small>
+                  )}
                   {!!x.grants?.length && t.project && (
                     <small>
                       已授权{" "}
@@ -582,6 +590,7 @@ export function Chat({
           )}
         </div>
       </div>
+      <BudgetAlert state={state} />
       {pool.length > 0 && (
         <Workflows
           queue={queue}

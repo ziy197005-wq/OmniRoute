@@ -179,6 +179,11 @@ class Settings(BaseModel):
     timeout: int = Field(120, ge=10, le=900)
     retries: int = Field(0, ge=0, le=3)
     fallback: str = ""
+    extraFallbacks: list[str] = Field(default_factory=list, max_length=3)
+    cooldown: int = Field(0, ge=0, le=3600)
+    tokenBudget: int = Field(0, ge=0, le=10**12)
+    usdBudget: float = Field(0, ge=0, le=10**7, allow_inf_nan=False)
+    stopBudget: bool = False
     rules: list[Rule] = Field(default_factory=defaults, max_length=100)
 
 

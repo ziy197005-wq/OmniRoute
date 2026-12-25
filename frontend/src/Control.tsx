@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { Backups } from "./Backups";
+import { Budget } from "./Budget";
 import { PreferenceOptions, Profiles, Weights } from "./Performance";
 import {
   Plus,
@@ -650,6 +651,7 @@ export function Control({
     patch({
       pool: ids,
       fallback: keep(s.fallback),
+      extraFallbacks: s.extraFallbacks.filter(keep),
       rules: s.rules.map((r) => ({
         ...r,
         agent: keep(r.agent),
@@ -713,14 +715,29 @@ export function Control({
           label={title}
           list={key === "fallback" ? pool : text}
           id={s[key]}
-          set={(v) => patch({ [key]: v })}
+          set={(v) =>
+            patch(
+              key === "fallback"
+                ? {
+                    fallback: v,
+                    extraFallbacks: s.extraFallbacks.filter((k) => k !== v),
+                  }
+                : { [key]: v },
+            )
+          }
           placeholder={hint}
         />
       )}
     </div>
   );
   const num = (
-    key: "timeout" | "retries" | "history" | "concurrency" | "maximum",
+    key:
+      | "timeout"
+      | "retries"
+      | "history"
+      | "concurrency"
+      | "maximum"
+      | "cooldown",
     title: string,
     min: number,
     max: number,
@@ -1164,6 +1181,7 @@ export function Control({
         )}
         {tab === 3 && (
           <>
+            <Budget state={state} />
             <Profiles state={state} />
             <Costs logs={state.logs} chats={state.chats} />
           </>
@@ -1176,9 +1194,39 @@ export function Control({
             {choose(
               "fallback",
               "全局备用模型",
-              "普通文本执行失败后尝试同能力模型；指定模型不切换",
+              "依次尝试规则备用、全局备用和下方候选。仅使用具备所需能力和权限的模型。",
               "不自动切换",
             )}
+            {Array.from(
+              { length: Math.min(3, s.extraFallbacks.length + 1) },
+              (_, i) => (
+                <div className="row" key={i}>
+                  <strong>后备顺位 {i + 1}</strong>
+                  <Pick
+                    label={"后备顺位 " + (i + 1)}
+                    placeholder="不添加"
+                    list={pool.filter(
+                      (a) =>
+                        a.id !== s.fallback &&
+                        (!s.extraFallbacks.includes(a.id) ||
+                          s.extraFallbacks[i] === a.id),
+                    )}
+                    id={s.extraFallbacks[i] || ""}
+                    set={(v) => {
+                      const extraFallbacks = [...s.extraFallbacks];
+                      extraFallbacks.splice(i, 1, ...(v ? [v] : []));
+                      patch({ extraFallbacks });
+                    }}
+                  />
+                </div>
+              ),
+            )}
+            {num("cooldown", "失败冷却（秒）", 0, 3600)}
+            <small>
+              有合适的候选时跳过近期执行失败的模型。到期后重新尝试。0
+              表示不冷却。手动指定、改派及项目任务不自动切换。每次尝试都可能产生费用。
+            </small>
+            <Budget state={state} draft={s} patch={patch} />
             <Backups
               agents={all}
               apply={patch}

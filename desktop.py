@@ -16,7 +16,7 @@ import win32api
 import win32con as wc
 import win32gui as gui
 
-CLASS = "OmniRoute.Desktop.014"
+CLASS = "OmniRoute.Desktop.015"
 APP = "OmniRoute"
 EVENT = wc.WM_USER + 7
 OPEN = wc.WM_USER + 8
@@ -129,8 +129,16 @@ def run(check):
                         .json()
                     )
                     asset = home.split('src="')[1].split('"')[0]
+                    from backend.app.store import ROOT
+
+                    wasm = next(
+                        (ROOT / "frontend/dist/assets").glob("emscripten-module-*.wasm")
+                    )
+                    binary = c.get("/assets/" + wasm.name).raise_for_status()
                     if (
                         "OmniRoute" not in home
+                        or binary.content[:4] != b"\x00asm"
+                        or "budget" not in state
                         or "weights" not in state
                         or queue["items"]
                         or config["current"]["format"] != "OmniRoute.routes.1"
