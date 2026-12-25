@@ -53,14 +53,16 @@ function SystemUsage() {
   }, []);
   if (!r) return null;
   const meters = [
-    { label: "CPU", value: r.cpu, text: r.cpu + "%" },
-    { label: "内存", value: r.memory, text: r.free + " GiB 可用" },
+    { label: "CPU", value: r.cpu, text: "" },
+    { label: "内存", value: r.memory, text: "可用 " + r.free + " GiB" },
   ];
-  if (r.gpu)
+  if (r.gpu && r.gpu.total > 0 && r.gpu.free >= 0 && r.gpu.free <= r.gpu.total)
     meters.push({
       label: "显存",
-      value: 100 * (1 - r.gpu.free / r.gpu.total),
-      text: r.gpu.free + " / " + r.gpu.total + " GiB 可用",
+      value:
+        r.gpu.usedPercent ??
+        Math.round(1000 * (1 - r.gpu.free / r.gpu.total)) / 10,
+      text: "可用 " + r.gpu.free + " GiB，共 " + r.gpu.total + " GiB",
     });
   return (
     <div className="usage">
@@ -73,9 +75,15 @@ function SystemUsage() {
           <div key={m.label}>
             <header>
               {m.label}
-              <small>{m.text}</small>
+              <small>已占用 {m.value}%</small>
             </header>
-            <progress aria-label={m.label} max="100" value={m.value} />
+            <progress
+              aria-label={m.label}
+              aria-valuetext={"已占用 " + m.value + "%"}
+              max="100"
+              value={m.value}
+            />
+            {m.text && <small>{m.text}</small>}
           </div>
         ))}
       </div>

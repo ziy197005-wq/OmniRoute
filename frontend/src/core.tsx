@@ -129,7 +129,12 @@ export type Task = {
   elapsed?: number;
 };
 export type Resources = {
-  gpu?: { free: number; total: number; low: boolean };
+  gpu?: {
+    free: number;
+    total: number;
+    usedPercent?: number;
+    low: boolean;
+  } | null;
   cpu: number;
   free: number;
   memory: number;
