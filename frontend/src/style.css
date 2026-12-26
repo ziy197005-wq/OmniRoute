@@ -739,6 +739,113 @@ button.error {
 .compose:focus-within {
   border-color: var(--accent);
 }
+.compose.dropping {
+  border: 1px dashed var(--accent);
+  background: var(--tint);
+}
+.compose.dropping textarea {
+  background: transparent;
+}
+.attachmentTray {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 2px 4px 8px;
+  max-height: 22dvh;
+  overflow: auto;
+}
+.attachmentChip,
+.retryFiles > div {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.attachmentChip {
+  background: var(--panel);
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  gap: 0;
+}
+.attachmentChip button.bare {
+  min-width: 0;
+  padding: 6px 8px;
+  font-size: 13px;
+  gap: 6px;
+}
+.attachmentChip button:last-child {
+  flex: none;
+  color: var(--muted);
+}
+.attachmentChip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 220px;
+}
+.attachmentChip img {
+  width: 34px;
+  height: 34px;
+  border-radius: 5px;
+  object-fit: cover;
+}
+.attachmentChip small,
+.retryFiles small {
+  margin: 0;
+  white-space: nowrap;
+  font-weight: 400;
+}
+.attachmentChip svg {
+  width: 16px;
+  height: 16px;
+  color: var(--accent);
+}
+.attachmentChip button:last-child svg {
+  color: var(--muted);
+}
+.attachmentPreview {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  max-height: 55dvh;
+  background: var(--panel);
+  border-radius: 10px;
+  padding: 14px;
+}
+.retryFiles {
+  background: var(--panel);
+  border-radius: 10px;
+  padding: 14px;
+  display: grid;
+  gap: 8px;
+}
+.retryFiles > small {
+  white-space: normal;
+}
+.retryFiles > div {
+  justify-content: space-between;
+  font-size: 13px;
+}
+.retryFiles .success {
+  flex: none;
+  font-size: 12px;
+}
+.retryFiles button {
+  justify-self: start;
+  color: var(--accent);
+}
+.missingFiles {
+  color: var(--text);
+  background: var(--warn);
+  border-radius: 8px;
+  padding: 9px 12px;
+  overflow-wrap: anywhere;
+}
+.retryFiles svg {
+  width: 16px;
+  height: 16px;
+}
 .compose textarea {
   padding: 5px 8px;
   width: 100%;

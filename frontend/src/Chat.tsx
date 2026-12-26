@@ -8,7 +8,6 @@ import {
   Square,
   X,
   RotateCcw,
-  FileText,
   ChevronDown,
   FolderOpen,
 } from "lucide-react";
@@ -31,7 +30,13 @@ import {
   type Agent,
   type Chat as Conversation,
 } from "./core";
-const blank = { picture: "", document: "", filename: "" };
+import {
+  Strip,
+  RetryFiles,
+  DeliveryRows,
+  useUploads,
+  accept,
+} from "./Attachments";
 function destination(agent?: Agent) {
   if (!agent) return "未选择接收者";
   if (agent.kind === "codex" || agent.kind === "claude")
@@ -92,7 +97,7 @@ export function Chat({
   const [text, write] = useState(""),
     [agent, pick] = useState(""),
     [multi, toggle] = useState(false),
-    [file, attach] = useState(blank),
+    [hover, drag] = useState(false),
     [plan, show] = useState<Plan & { queued?: Job }>(),
     [ids, select] = useState<string[]>([]),
     [remember, keep] = useState(false),
@@ -110,6 +115,9 @@ export function Chat({
   const s = state.settings,
     pool = state.agents.filter((a) => s.pool.includes(a.id));
   const queue = useQueue();
+  const uploads = useUploads(notice);
+  const attached = uploads.files.length > 0;
+  const locked = busy || uploads.reading;
   const [paused, pause] = useState(false);
   const pending = useRef(false);
   useEffect(() => {
@@ -137,6 +145,7 @@ export function Chat({
   function cancelPlan() {
     if (busy) return;
     if (plan?.queued) queue.play(false);
+    uploads.prepare();
     show(undefined);
   }
   async function toggleDispatch() {
@@ -155,36 +164,13 @@ export function Chat({
     if (area.current && follow.current)
       area.current.scrollTop = area.current.scrollHeight;
   }, [current, chat.id, chat.turns.length, merging]);
-  async function upload(f: File) {
-    if (f.size > 5500000) return notice("请选择 5 MB 以内的文件");
-    try {
-      if (/^image\/(png|jpeg|webp)$/.test(f.type)) {
-        const reader = new FileReader();
-        reader.onload = () =>
-          attach({
-            ...blank,
-            filename: f.name,
-            picture: reader.result as string,
-          });
-        reader.readAsDataURL(f);
-      } else {
-        let document = "";
-        if (f.name.toLowerCase().endsWith(".pdf")) {
-          const fd = new FormData();
-          fd.set("file", f);
-          document = (await api("pdf", fd)).text;
-          notice("PDF 最多提取前 50 页、6 万字符");
-        } else document = await f.text();
-        if (!document || document.includes("\0") || document.length > 60000)
-          throw Error("请选择 6 万字符以内的文本文件");
-        attach({ ...blank, filename: f.name, document });
-      }
-    } catch (e) {
-      notice((e as Error).message);
-    }
+  function upload(files: File[]) {
+    if (locked || plan) return;
+    if (project) return notice("请先取消项目文件，再添加普通附件");
+    uploads.upload(files);
   }
   async function submit(retry?: number, queued?: Job) {
-    if (busy || (!queued && !text.trim() && retry == null)) return;
+    if (locked || (!queued && !text.trim() && retry == null)) return;
     lock(true);
     keep(false);
     allow(false);
@@ -209,11 +195,12 @@ export function Chat({
                 retry == null && project
                   ? { ...project, reports: undefined }
                   : undefined,
-              ...(retry == null ? file : blank),
+              attachments: retry == null ? uploads.descriptors : [],
               retry,
             },
       );
       if (queued) p.queued = queued;
+      uploads.prepare(p);
       const assigned = p.tasks.map((t) => t.agent);
       permit(p.tasks.map(() => []));
       setAccess(p.tasks.map(() => "off"));
@@ -255,6 +242,7 @@ export function Chat({
           id: p.id,
           agents: assigned,
           decision,
+          delivery: uploads.delivery(p, grants, share),
           remember: save,
           grant,
         }),
@@ -281,7 +269,7 @@ export function Chat({
         ),
         text:
           p.queued?.text ?? (p.retry == null ? text : chat.turns.at(-1)!.text),
-        filename: !p.queued && p.retry == null ? file.filename : "",
+        filename: p.attachments?.map((f) => f.name).join("、") || "",
         summary: "",
         serial: decision === "serial",
       };
@@ -324,10 +312,11 @@ export function Chat({
         write("");
         pick("");
         toggle(false);
-        attach(blank);
+        uploads.set([]);
         choose(undefined);
       }
       const next: Conversation = await api("chats/" + p.chat);
+      if (!p.queued && next.turns.length) uploads.complete(next.turns.at(-1)!);
       setChat(next);
       if (
         p.queued &&
@@ -372,6 +361,7 @@ export function Chat({
   );
   const valid =
     !ids.includes("") &&
+    (!plan || uploads.valid(plan, grants)) &&
     (!plan?.project ||
       (plan.project.files.every((_, j) =>
         grants.some((row) => row.includes(j)),
@@ -480,7 +470,7 @@ export function Chat({
                         !t.project &&
                         !busy &&
                         j === turns.length - 1 &&
-                        !t.filename &&
+                        (!t.filename || !!t.attachments) &&
                         ["error", "cancelled"].includes(x.status) && (
                           <button onClick={() => submit(i)}>
                             <RotateCcw />
@@ -500,6 +490,12 @@ export function Chat({
                   {!!x.failover?.length && (
                     <small className="routeTrace">
                       {[...x.failover, x.name].join(" → ")}
+                    </small>
+                  )}
+                  {!!x.received?.length && t.attachments && (
+                    <small>
+                      已授权{" "}
+                      {x.received.map((k) => t.attachments![k].name).join("、")}
                     </small>
                   )}
                   {!!x.grants?.length && t.project && (
@@ -595,10 +591,10 @@ export function Chat({
         <Workflows
           queue={queue}
           draft={{ text, agent, multi }}
-          busy={busy}
+          busy={locked}
           pool={pool}
           notice={notice}
-          attached={!!project || !!file.filename}
+          attached={!!project || attached}
           fill={(d) => {
             write(d.text);
             pick(d.agent);
@@ -612,7 +608,26 @@ export function Chat({
         />
       )}
       {pool.length > 0 && (
-        <div className="compose">
+        <div
+          className={"compose" + (hover ? " dropping" : "")}
+          onDragOver={(e) => {
+            if (e.dataTransfer.types.includes("Files")) {
+              e.preventDefault();
+              drag(true);
+            }
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null))
+              drag(false);
+          }}
+          onDrop={(e) => {
+            drag(false);
+            if (e.dataTransfer.files.length) {
+              e.preventDefault();
+              upload(Array.from(e.dataTransfer.files));
+            }
+          }}
+        >
           {!!project?.reports && (
             <details className="projectReport">
               <summary>
@@ -644,16 +659,18 @@ export function Chat({
               </button>
             </div>
           )}
-          {!!file.filename && (
-            <button disabled={busy} onClick={() => attach(blank)}>
-              <FileText />
-              {file.filename}
-              <X />
-            </button>
-          )}
+          <Strip uploads={uploads} disabled={locked} />
           <textarea
             aria-label="输入任务"
-            placeholder="输入任务，Shift + Enter 换行"
+            placeholder={
+              hover ? "松开以添加附件" : "输入任务，拖入文档或粘贴图片"
+            }
+            onPaste={(e) => {
+              if (e.clipboardData.files.length) {
+                e.preventDefault();
+                upload(Array.from(e.clipboardData.files));
+              }
+            }}
             disabled={busy}
             value={text}
             onChange={(e) => write(e.target.value)}
@@ -673,24 +690,25 @@ export function Chat({
               hidden
               type="file"
               ref={input}
-              accept=".pdf,.md,.txt,.csv,.json,.py,.ts,.js,image/jpeg,image/png,image/webp"
+              accept={accept}
+              multiple
               onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) upload(f);
+                upload(Array.from(e.target.files || []));
                 e.target.value = "";
               }}
             />
             <button
               className="bare"
               aria-label="上传附件"
-              disabled={busy || !!project}
+              title="添加一张图片或最多六份文档"
+              disabled={locked || !!project}
               onClick={() => input.current?.click()}
             >
               <Paperclip />
             </button>
             <button
               className={"bare projectButton " + (project ? "active" : "")}
-              disabled={busy || !!file.filename}
+              disabled={locked || attached}
               aria-label="项目"
               title="选择项目文件"
               onClick={() => browse(true)}
@@ -739,7 +757,7 @@ export function Chat({
               <button
                 className="primary send"
                 aria-label="发送"
-                disabled={!text.trim()}
+                disabled={uploads.reading || !text.trim()}
                 onClick={() => submit()}
               >
                 <ArrowUp />
@@ -770,6 +788,19 @@ export function Chat({
               : ""}{" "}
             {plan.reason}
           </p>
+          {plan.attachments && (
+            <>
+              <p className="hint">
+                只向勾选的执行者发送附件。本轮不自动切换备用模型，回答可能包含原文并保存在本机。
+                {plan.retry == null
+                  ? "每份附件至少分配一次。各任务只读取自己获准查看的文件。"
+                  : ""}
+              </p>
+              {plan.retry != null && (
+                <RetryFiles plan={plan} uploads={uploads} />
+              )}
+            </>
+          )}
           {plan.project && (
             <p className="hint">
               仅勾选的文件会交给对应的执行者。本次关闭备用模型，回答会保存在本机会话中。
@@ -812,6 +843,20 @@ export function Chat({
                     }}
                   />
                 </div>
+                {plan.attachments &&
+                  (pool.find((a) => a.id === ids[i])?.files ? (
+                    <DeliveryRows
+                      plan={plan}
+                      index={i}
+                      uploads={uploads}
+                      selected={grants[i] || []}
+                      change={(row) =>
+                        permit(grants.map((g, k) => (i === k ? row : g)))
+                      }
+                    />
+                  ) : (
+                    <small>此模型没有附件权限，只接收文字指令。</small>
+                  ))}
                 {plan.project &&
                   (pool.find((a) => a.id === ids[i])?.files ? (
                     <div className="grants">
@@ -900,18 +945,31 @@ export function Chat({
               每个文件至少分给一个任务。若需要改代码，请分别指定修改任务。
             </small>
           )}
-          {plan.project && plan.mode === "multi" && s.merge && (
-            <label className="remember">
-              <input
-                type="checkbox"
-                checked={share}
-                disabled={!summary?.files}
-                onChange={(e) => allow(e.target.checked)}
-              />
-              将结果交给 {summary?.name} 汇总（{destination(summary)}
-              ，可能包含文件内容）
-            </label>
+          {plan.attachments && plan.retry == null && !valid && (
+            <small className="missingFiles" role="status">
+              {plan.attachments[0].kind === "image"
+                ? "请为每个图片理解任务勾选图片。"
+                : "尚未分配的附件 · " +
+                  plan.attachments
+                    .filter((_, j) => !grants.some((g) => g.includes(j)))
+                    .map((f) => f.name)
+                    .join("、")}
+            </small>
           )}
+          {(plan.project || plan.attachments) &&
+            plan.mode === "multi" &&
+            s.merge && (
+              <label className="remember">
+                <input
+                  type="checkbox"
+                  checked={share}
+                  disabled={!summary?.files}
+                  onChange={(e) => allow(e.target.checked)}
+                />
+                将结果交给 {summary?.name} 汇总（{destination(summary)}
+                ，可能包含文件内容）
+              </label>
+            )}
           {plan.mode === "rules" && (
             <label className="remember">
               <input

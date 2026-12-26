@@ -27,8 +27,10 @@ from . import (
     inspection,
     budget,
     providers,
+    attachments,
 )
 from .providers import Failure, call
+from .attachments import Descriptor
 from .store import (
     ROOT,
     Connection,
@@ -463,6 +465,7 @@ async def edit_queue(body: jobs.Edit):
 
 
 class Input(BaseModel):
+    attachments: list[Descriptor] = Field(default_factory=list, max_length=6)
     queueId: str = ""
     queueVersion: str = ""
     project: workspace.Project | None = None
@@ -498,6 +501,7 @@ def compare_batch(body: workspace.BatchComparison):
 @app.post("/api/plan")
 async def plan(data: Input):
     clean(plans)
+    attachments.validate(data)
     providers.check_budget(settings())
     if data.queueId:
         jobs.check(data, busy)
@@ -521,7 +525,7 @@ async def plan(data: Input):
         if (
             turn["mode"] != "multi"
             or turn.get("project")
-            or turn["filename"]
+            or (turn["filename"] and not turn.get("attachments"))
             or data.retry >= len(turn["tasks"])
             or turn["tasks"][data.retry]["status"] == "done"
         ):
@@ -537,7 +541,10 @@ async def plan(data: Input):
         )
         t = p["tasks"][data.retry]
         t["choices"] = [
-            k for k in s.pool if k in models and routing.eligible(models[k], t["type"])
+            k
+            for k in s.pool
+            if k in models
+            and routing.eligible(models[k], t["type"], bool(t.get("received")))
         ]
         if not t["choices"]:
             raise Failure("无可用模型")
@@ -545,6 +552,9 @@ async def plan(data: Input):
             t["agent"] = t["choices"][0]
     else:
         p = await routing.plan(s, models, data, item)
+        if data.attachments:
+            p["attachments"] = [file.model_dump() for file in data.attachments]
+            p["confirm"] = True
     if any(
         get("agent", id) != a
         for id, a in models.items()
@@ -558,6 +568,7 @@ async def plan(data: Input):
 
 
 class Run(BaseModel):
+    delivery: attachments.Delivery | None = None
     grant: workspace.Grant | None = None
     id: str
     agents: list[str]
@@ -585,6 +596,7 @@ async def run(b: Run):
             raise Failure("模型未授权")
         t["pinned"] = t["agent"] != id
         t["agent"] = id
+    attachments.authorize(p, b.delivery, models, s)
     workspace.authorize(
         data.project, b.grant, p["tasks"], models, s, p["mode"] == "multi"
     )
@@ -599,6 +611,10 @@ async def run(b: Run):
     )
     if (
         len(item["turns"]) != count
+        or (
+            data.retry is not None
+            and item["turns"][-1].get("attemptId") != p.get("attemptId")
+        )
         or p["chat"] in busy
         or not plans.pop(b.id, None)
         or s != settings()
@@ -635,6 +651,7 @@ async def run(b: Run):
                 prev,
                 b.grant,
                 gate,
+                b.delivery,
             )
         )
         running[b.id] = (job, active, gate)

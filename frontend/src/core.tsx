@@ -120,6 +120,7 @@ export type State = {
   logs: Log[];
 };
 export type Task = {
+  received?: number[];
   failover?: string[];
   toolPending?: boolean;
   tool?: { name: string; files: number };
@@ -170,7 +171,13 @@ export type Project = {
   target: number | null;
   targets?: number[];
 };
+export type Attachment = {
+  name: string;
+  kind: "text" | "image";
+  digest: string;
+};
 export type Plan = {
+  attachments?: Attachment[];
   project?: Project;
   distribution?: Settings["distribution"];
   id: string;

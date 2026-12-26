@@ -22,6 +22,8 @@ def models():
 async def chat(r: Request):
     data = await r.json()
     text = data["messages"][0]["content"]
+    if isinstance(text, list):
+        text = text[0]["text"]
     answer = "OK"
     if text.startswith("选择项目工具"):
         answer = json.dumps(dict(tool="validate", query=""))
@@ -45,6 +47,8 @@ async def chat(r: Request):
 
         async def chunks():
             parts = ["执行完成", text]
+            if data["model"] == "fixture-files" and "BRAVO" in text:
+                parts = []
             if data["model"] == "fixture-queue":
                 await asyncio.sleep(0.5)
                 if text == "模拟空响应":

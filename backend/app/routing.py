@@ -6,7 +6,7 @@ import uuid
 
 import psutil
 
-from . import ollama, workspace, performance, inspection
+from . import ollama, workspace, performance, inspection, attachments
 from .providers import Failure, call, BudgetExceeded
 from .store import public, put, all_items, sql
 from .hardware import gpu_memory
@@ -79,7 +79,7 @@ def history(a, s, chat):
         return ""
     pairs = []
     for turn in chat["turns"][-s.history :]:
-        if turn.get("project"):
+        if turn.get("project") or turn.get("attachments"):
             continue
         if turn.get("filename") and not a["files"]:
             continue
@@ -153,8 +153,11 @@ async def plan(s, models, data, chat):
     if not pool:
         raise Failure("请先编辑允许参与调度的 Agent")
     text = data.text
-    picture = bool(data.picture)
-    file = bool(data.document or picture)
+    picture = bool(
+        data.picture or (data.attachments and data.attachments[0].kind == "image")
+    )
+    document = bool(data.document or (data.attachments and not picture))
+    file = document or picture
     mode = (
         "multi"
         if data.multi
@@ -209,7 +212,7 @@ async def plan(s, models, data, chat):
         add("code", rule.title, rule.agent)
         reason = "使用编程规则，仅发送本次授权的项目文件"
     elif mode == "rules":
-        for r in local(s, text, picture, data.document):
+        for r in local(s, text, picture, document):
             add(r.type, r.title, r.agent, r.backup)
         reason = "按附件类型、关键词与文本长度匹配"
     else:
@@ -304,16 +307,28 @@ type 可以为 simple、complex、code、vision（图片理解）、image（图�
                 raise Failure("拆分方案缺少图片理解任务，请重试")
         except (ValueError, KeyError, TypeError, AttributeError):
             raise Failure("路由模型未返回有效计划，请重新规划或更换路由模型")
+    if data.attachments and all(t["type"] == "image" for t in tasks):
+        raise Failure("图片生成请单独发送文字提示，不要附带文件")
     check = dict(
         multi=s.checkMulti, rules=s.checkRule, manual=False, smart=s.checkSmart
     )[mode]
     if data.multi:
         distribute(tasks, models, s)
+        # Keep automatic recommendations file-capable. A manual reassignment
+        # can also choose a text-only receiver with an empty grant.
+        if data.attachments:
+            for t in tasks:
+                if t["type"] not in ("image", "vision"):
+                    t["choices"].extend(
+                        k
+                        for k, a in pool.items()
+                        if not a["files"] and eligible(a, t["type"])
+                    )
     elif mode == "smart" and s.singlePreference != "planner":
         distribute(tasks, models, s, single=True)
     if data.multi and s.merge:
         summary = role(models, s.summary or s.planner or s.router)
-        if file and not summary["files"]:
+        if file and not data.attachments and not summary["files"]:
             raise Failure("汇总模型未授权接收附件相关内容，请更换汇总模型")
     return dict(
         id=uuid.uuid4().hex,
@@ -359,7 +374,18 @@ def execution_order(task, s, models, fixed):
 
 
 async def execute(
-    p, s, models, data, chat, serial, send, active, previous=None, grant=None, gate=None
+    p,
+    s,
+    models,
+    data,
+    chat,
+    serial,
+    send,
+    active,
+    previous=None,
+    grant=None,
+    gate=None,
+    delivery=None,
 ):
     # Retrying a sibling must not expose any result from the current fan-out.
     context = {"turns": chat["turns"][:-1]} if previous else chat
@@ -370,6 +396,7 @@ async def execute(
         project=p.get("project"),
         distribution=p.get("distribution"),
         id=p["id"],
+        attemptId=p["id"],
         text=data.text,
         filename=data.filename,
         mode=p["mode"],
@@ -378,6 +405,10 @@ async def execute(
         summary="",
         serial=serial,
     )
+    files = p.get("attachments")
+    if files:
+        turn["attachments"] = files
+        turn["filename"] = "、".join(f["name"] for f in files)
     if previous:
         turn["id"] = previous["id"]
         turn["serial"] = previous["serial"]
@@ -407,7 +438,7 @@ async def execute(
                     await gate.wait()
                 start = position()
                 extra = ""
-                if not multi and i:
+                if not multi and i and not files:
                     extra = "\n已有阶段产物：\n" + "\n".join(
                         x["output"][-12000:] for x in tasks[:i] if x["type"] != "image"
                     )
@@ -420,6 +451,10 @@ async def execute(
                     instruction += "\n本阶段只完成：" + t["title"] + extra
                 if (multi or not i) and data.document:
                     instruction += "\n附件内容：\n" + data.document
+                pic = data.picture if t["type"] == "vision" else ""
+                if files:
+                    content, pic = attachments.context(files, t, delivery)
+                    instruction += content
                 if data.project:
                     if t.get("access"):
                         a = models[t["agent"]]
@@ -443,7 +478,7 @@ async def execute(
                         )
                     instruction += workspace.context(data.project, grant, t)
                 options, route = execution_order(
-                    t, s, models, p["mode"] == "manual" or data.project
+                    t, s, models, p["mode"] == "manual" or data.project or files
                 )
                 error = ""
                 for id in options:
@@ -488,7 +523,6 @@ async def execute(
 
                         try:
                             prompt = history(a, s, context) + instruction
-                            pic = data.picture if t["type"] == "vision" else ""
                             execution = uuid.uuid4().hex
                             output = await call(
                                 {**a, "_execution": execution},
@@ -557,6 +591,7 @@ async def execute(
             multi
             and s.merge
             and (not data.project or grant.merge)
+            and (not files or delivery.merge)
             and all(t["status"] == "done" for t in tasks)
         ):
             a = role(models, s.summary or s.planner or s.router)
