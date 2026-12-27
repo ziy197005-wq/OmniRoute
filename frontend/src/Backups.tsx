@@ -1,20 +1,24 @@
 import { useEffect, useState, useRef } from "react";
 import { Download, Upload, Archive, History } from "lucide-react";
-import { api, Modal, type Agent, type Settings } from "./core";
+import { api, Modal, type Agent, type Settings, type State } from "./core";
 type Config = {
   format: string;
   settings: Settings;
-  links: Pick<Agent, "id" | "name" | "provider" | "kind" | "model">[];
+  links: (Pick<Agent, "id" | "name" | "provider" | "kind" | "model"> & {
+    protocol?: string | null;
+  })[];
 };
 type ArchiveData = {
   current: Config;
   history: { id: string; at: number; config: Config }[];
 };
 export function Backups({
+  protocols,
   agents,
   apply,
   notice,
 }: {
+  protocols: State["protocols"];
   agents: Agent[];
   apply: (s: Settings) => void;
   notice: (x: string) => void;
@@ -69,6 +73,7 @@ export function Backups({
               a.id === l.id &&
               a.kind === l.kind &&
               a.provider === l.provider &&
+              a.protocol === l.protocol &&
               a.model === l.model,
           )?.id || "",
         ]),
@@ -174,7 +179,10 @@ export function Backups({
               <div>
                 <strong>{l.name}</strong>
                 <small>
-                  {l.provider} · {l.model}
+                  {l.provider} · {l.model} ·{" "}
+                  {l.protocol
+                    ? protocols[l.protocol]?.label
+                    : "旧备份，请手动确认协议"}
                 </small>
               </div>
               <select
@@ -184,10 +192,14 @@ export function Backups({
               >
                 <option value="">选择本机连接</option>
                 {agents
-                  .filter((a) => a.kind === l.kind)
+                  .filter(
+                    (a) =>
+                      a.kind === l.kind &&
+                      (!l.protocol || l.protocol === a.protocol),
+                  )
                   .map((a) => (
                     <option key={a.id} value={a.id}>
-                      {a.name} · {a.provider}
+                      {a.name} · {a.provider} · {protocols[a.protocol].label}
                     </option>
                   ))}
               </select>

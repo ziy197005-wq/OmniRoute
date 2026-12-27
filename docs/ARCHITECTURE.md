@@ -14,6 +14,30 @@
 
 已有连接用 `POST /api/agents/{id}/check` 显式复测。结果只代表测试时间点。使用 `POST /api/agents` 的 replace 字段编辑同类型连接，重新验证新配置的测试凭证，沿用原 ID 并清除待执行的计划。
 
+## 协议与适配器
+
+`Connection.provider` 是服务商或预设名，用于显示和调度分组。`protocol` 选择传输协议。`kind` 标记用户选择的模型能力，保留旧 CLI 类型。协议声明的是适配器能力上限，单次文本测试无法证明模型支持视觉或流式。目录由 `adapters.ADAPTERS` 生成，通过 `GET /api/state` 的 `protocols` 下发标签、可选能力、发现和流式支持、限定地址。表单按能力和地址过滤，服务端 `adapters.select` 独立校验，拒绝未知协议和不匹配的组合。
+
+| protocol | kind | 模型发现 | 调用和结果 |
+| --- | --- | --- | --- |
+| `openai` | chat、vision、image | 基址下的 /models | 对话使用 /chat/completions，无回调时请求 JSON，有回调时请求 SSE，也接受一次性 JSON。图片生成单独走 /images/generations，返回 PNG 数据 URL 或 HTTPS 链接 |
+| `ollama` | chat、vision | 本机 /api/tags 与 /api/show，附能力和大小 | 仅限 `ollama.BASE` 或 `ollama.ENDPOINT`，实际走 /api/chat，保留规划 Schema 和系统指令，以 done 结束 |
+| `cli` | codex、claude | 手填或使用本机默认模型 | 复用原 CLI 沙箱和授权路径，返回最终文本。Codex + Ollama 仍使用隔离目录 |
+
+旧请求和 SQLite 记录缺少字段时由 `protocols.protocol_for` 还原原路径。codex、claude 走 cli。仅服务商为 Ollama、地址去尾斜杠后匹配上述本机地址且能力为 chat 或 vision 时走 ollama。其余均走 openai，包括 Claude 和 Gemini 兼容预设、Ollama 代理和图片生成。单条和批量读取在内存中补齐，不批量改库。显式选择优先，同一 Ollama 地址可选择兼容协议。
+
+协议进入完整配置摘要。修改协议会清除表单的模型列表和测试凭证，保存时核对 5 分钟内的一次性凭证。编辑仍要求同服务商、同能力。协议、模型 ID 或原始地址任一变化都生成新的 `revision`，切回也生成新版本。等价保存保留旧版本值，包括旧库的空版本。表现和冷却继续匹配连接 ID 和版本，月度预算保留全部历史。历史日志不回写推测的协议。
+
+### 新协议接入
+
+1. 在独立文件实现 `protocols.Adapter` 的异步函数，使用 `protocols.Failure`，避免反向导入 store 或 providers。实现并模拟验证后在 `adapters.ADAPTERS` 注册，再调整预设地址和表单。兼容预设的旧配置保持原协议。未实现的协议不注册。
+2. 可选的 `discover(agent, key) -> Discovery` 返回 `models: list[str]`，可附按模型 ID 对应的 `details`（model、kind、size）。无发现能力时置空。列表不可用可手填。走 `providers.discover`，总超时 12 秒，无测试凭证和执行样本。
+3. `generate(agent, prompt, picture, usage, emit, key) -> str` 接收去掉 key 和 cipher 的配置副本及单独的明文密钥。picture 为空串或单张完整数据 URL，仅 vision 可接收。适配器负责编码、鉴权和清理资源。`emit` 为空时返回最终值。有回调时同步按序发送可见增量，禁止发送思考、凭据或完整结果的重复副本。返回完整拼接文本，结束前不能报成功。兼容 SSE 要求 `[DONE]` 或明确的 finish_reason，拒绝断流、长度截断、拦截与错误。公共层检查最终值非空。Chat 载入已保存的轮次时同步清除流式草稿，避免等待统计刷新时重复显示回答。
+4. 更新同一个 `Usage` 字典的 `prompt_tokens` 和 `completion_tokens`，填累计值。缺失、负数或非整数按未知处理，零有效。`providers.call` 按输入输出每百万单价计费，任一用量或单价缺失则费用为空。失败和取消也保留已知用量。日志新增 protocol 和 errorCode，保留 agent、revision、ok、cancelled 和原有计费字段。
+5. 可预见的失败抛 `Failure(安全提示, code)`，不要透传上游正文、地址、请求头或异常原文。HTTP 异常交给公共层，401/403 为 auth，429 为 rate_limit，其余为 http。另有 network、timeout、invalid_response、empty、incomplete、length、blocked、service、configuration、discovery、budget。调用异常的 API 响应和复测失败记录带 code。取消时释放流或子进程并继续抛出 `asyncio.CancelledError`，日志标记 cancelled。适配器不自行重试、记账或绕过预算。
+
+02、03 可复用 `test_runtime.py::test_registered_adapter_roundtrip` 和 `mock_http`。05 可读取协议能力及错误分类。手动测试使用「测试」角色享受预算豁免，自动检查须另用非执行角色并遵守预算，写回前核对连接是否变化。
+
 ## 调度
 
 客户端请求需设置 X-OmniRoute 为 1，并从同源页面发出。只支持单服务进程。重启后需要重新测试未保存的配置和重新生成未执行的计划。
@@ -47,7 +71,7 @@
 
 ## 路由配置
 
-备份只保存 Settings 和连接的 ID、名称、类型、提供方、模型 ID。保存设置变更、记住新的分配或删除引用中的连接前保留旧配置，最多 10 份。导入与恢复沿用同一个映射和校验流程，预览只返回草稿，现有连接与权限不受影响。
+备份沿用 `OmniRoute.routes.1`，只保存 Settings 和连接的 ID、名称、类型、提供方、模型 ID、protocol。新引用要求协议和类型匹配，自动映射还核对 ID、提供方和模型 ID。旧备份不含地址，无法可靠判断原协议，保留同类型手动映射，界面要求确认。保存设置变更、记住新的分配或删除引用中的连接前保留旧配置，最多 10 份。导入与恢复沿用同一个映射和校验流程，预览只返回草稿，现有连接与权限不受影响。
 
 `desktop.py` 是 Windows 桌面入口。后台线程将 FastAPI 服务绑定至 127.0.0.1 的 8766 端口，主线程处理托盘和 Edge 应用窗口启动。打包自检使用临时目录、临时端口和隐藏消息窗口，避开用户数据和真实模型。源码入口仍然是 `serve.py`。
 

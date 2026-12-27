@@ -93,6 +93,7 @@ function SystemUsage() {
 }
 
 function Connect({
+  protocols,
   initial,
   existing,
   local,
@@ -100,6 +101,7 @@ function Connect({
   close,
   added,
 }: {
+  protocols: State["protocols"];
   initial: string;
   existing?: Agent;
   local?: LocalModel;
@@ -109,8 +111,13 @@ function Connect({
 }) {
   const preset = (provider: string) => ({
     provider,
-    kind: catalog[provider][2] || "chat",
-    url: catalog[provider][1],
+    protocol: catalog[provider]?.[2]
+      ? "cli"
+      : provider === "Ollama"
+        ? "ollama"
+        : "openai",
+    kind: catalog[provider]?.[2] || "chat",
+    url: catalog[provider]?.[1] || "",
     model: "",
     key: "",
     name: provider === "自定义" ? "" : provider,
@@ -127,6 +134,7 @@ function Connect({
           existing;
         return {
           ...base,
+          protocol: existing.protocol,
           name,
           kind,
           model,
@@ -145,7 +153,15 @@ function Connect({
     [ticket, proof] = useState(""),
     [error, fail] = useState(""),
     [busy, wait] = useState(false);
-  const cli = !!catalog[form.provider][2];
+  const cli = form.protocol === "cli";
+  const supportsUrl = (id: string, url: string) => {
+    const endpoints = protocols[id].endpoints;
+    return !endpoints.length || endpoints.includes(url.replace(/\/+$/, ""));
+  };
+  const choices = Object.keys(protocols).filter(
+    (id) =>
+      protocols[id].kinds.includes(form.kind) && supportsUrl(id, form.url),
+  );
   const localCli = form.provider === "Codex + Ollama";
   const [models, list] = useState<string[]>([]);
   const [details, describe] = useState<LocalModel[]>([]);
@@ -176,11 +192,18 @@ function Connect({
     }
   }
   function change(fields: Partial<typeof form>) {
-    if ("url" in fields || "key" in fields || "provider" in fields) {
+    if (
+      "url" in fields ||
+      "key" in fields ||
+      "provider" in fields ||
+      "protocol" in fields
+    ) {
       list([]);
       describe([]);
     }
-    set({ ...form, ...fields });
+    const next = { ...form, ...fields };
+    if (!supportsUrl(next.protocol, next.url)) next.protocol = "openai";
+    set(next);
     proof("");
     fail("");
   }
@@ -224,6 +247,7 @@ function Connect({
               disabled={!!existing}
               onChange={(e) => change(preset(e.target.value))}
             >
+              {!catalog[form.provider] && <option>{form.provider}</option>}
               {Object.keys(catalog).map((k) => (
                 <option key={k}>{k}</option>
               ))}
@@ -238,6 +262,20 @@ function Connect({
             />
           </label>
         </div>
+        <label>
+          传输协议
+          <select
+            value={form.protocol}
+            disabled={choices.length < 2}
+            onChange={(e) => change({ protocol: e.target.value })}
+          >
+            {choices.map((id) => (
+              <option key={id} value={id}>
+                {protocols[id].label}
+              </option>
+            ))}
+          </select>
+        </label>
         {!cli && (
           <>
             <label>
@@ -262,9 +300,11 @@ function Connect({
                 onChange={(e) => change({ key: e.target.value.trim() })}
               />
             </label>
-            <button type="button" disabled={!form.url} onClick={discover}>
-              获取可用模型
-            </button>
+            {protocols[form.protocol].discovery && (
+              <button type="button" disabled={!form.url} onClick={discover}>
+                获取可用模型
+              </button>
+            )}
             {models.length > 0 && (
               <label>
                 可用模型
@@ -328,7 +368,7 @@ function Connect({
                 disabled={!!existing}
                 onChange={(e) => change({ kind: e.target.value })}
               >
-                {["chat", "vision", "image"].map((x) => (
+                {protocols[form.protocol].kinds.map((x) => (
                   <option key={x} value={x}>
                     {kinds[x]}
                   </option>
@@ -591,13 +631,7 @@ export function Control({
   }
   const found =
     runtime?.models.filter(
-      (m) =>
-        !all.some(
-          (a) =>
-            a.provider === "Ollama" &&
-            a.model === m.model &&
-            a.url === catalog.Ollama[1],
-        ),
+      (m) => !all.some((a) => a.protocol === "ollama" && a.model === m.model),
     ) || [];
   const localPanel = (
     <div className="localPanel">
@@ -1007,7 +1041,8 @@ export function Control({
                 <div className="grow">
                   <strong>{a.name}</strong>
                   <small>
-                    {a.model || "本地默认"} · {kinds[a.kind]} ·{" "}
+                    {a.model || "本地默认"} ·{" "}
+                    {state.protocols[a.protocol].label} · {kinds[a.kind]} ·{" "}
                     {a.history ? "允许历史" : "无历史"} ·{" "}
                     {a.files ? "允许附件" : "无附件"}
                   </small>
@@ -1228,6 +1263,7 @@ export function Control({
             </small>
             <Budget state={state} draft={s} patch={patch} />
             <Backups
+              protocols={state.protocols}
               agents={all}
               apply={patch}
               notice={notice}
@@ -1289,6 +1325,7 @@ export function Control({
       )}
       {adding && (
         <Connect
+          protocols={state.protocols}
           installed={runtime?.models || []}
           initial={adding}
           close={closeForm}

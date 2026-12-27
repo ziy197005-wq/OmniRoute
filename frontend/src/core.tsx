@@ -32,6 +32,8 @@ export const catalog: Record<string, string[]> = {
   自定义: ["", ""],
 };
 export type Agent = {
+  protocol: string;
+  revision?: string | null;
   tools?: "off" | "read" | "check";
   id: string;
   hasKey?: boolean;
@@ -80,6 +82,10 @@ export type Settings = {
   rules: Rule[];
 };
 export type Log = {
+  agent?: string | null;
+  revision?: string | null;
+  protocol?: string;
+  errorCode?: string | null;
   cancelled?: boolean;
   name: string;
   role: string;
@@ -92,6 +98,16 @@ export type Log = {
   cost: number | null;
 };
 export type State = {
+  protocols: Record<
+    string,
+    {
+      label: string;
+      kinds: string[];
+      discovery: boolean;
+      streaming: boolean;
+      endpoints: string[];
+    }
+  >;
   budget: {
     month: string;
     tokens: number;

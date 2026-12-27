@@ -19,7 +19,43 @@ test("连接、路由、会话、并行任务和名单编辑", async ({ page }) 
   await button("接入本机模型").click();
   await expect(page.getByLabel("模型 ID")).toHaveValue("qwen3.5:2b");
   await expect(page.getByLabel("模型能力")).toHaveValue("vision");
+  const protocol = page.getByLabel("传输协议");
+  await expect(protocol).toHaveValue("ollama");
+  await expect(protocol.locator("option")).toHaveText([
+    "OpenAI 兼容",
+    "Ollama 本机原生",
+  ]);
+  const mockTest = async (route: import("@playwright/test").Route) => {
+    expect(route.request().postDataJSON().protocol).toBe("ollama");
+    await route.fulfill({ json: { ticket: "fixture", elapsed: 0.01 } });
+  };
+  await page.route("**/api/test", mockTest);
+  await page.route(
+    "**/api/models",
+    (route) => route.fulfill({ json: { models: ["demo"] } }),
+    { times: 1 },
+  );
+  await button("获取可用模型").click();
+  await expect(page.getByRole("combobox", { name: "可用模型" })).toBeVisible();
+  await button("测试连接").click();
+  await expect(button("保存 Agent")).toBeEnabled();
+  await protocol.selectOption("openai");
+  await expect(page.getByRole("combobox", { name: "可用模型" })).toHaveCount(0);
   await expect(button("保存 Agent")).toBeDisabled();
+  await protocol.selectOption("ollama");
+  await expect(button("保存 Agent")).toBeDisabled();
+  await page.unroute("**/api/test", mockTest);
+  for (const name of ["Claude", "Gemini"]) {
+    await page
+      .getByRole("combobox", { name: "服务商", exact: true })
+      .selectOption(name);
+    await expect(protocol.locator("option")).toHaveText(["OpenAI 兼容"]);
+  }
+  await page
+    .getByRole("combobox", { name: "服务商", exact: true })
+    .selectOption("Claude Code");
+  await expect(protocol).toHaveValue("cli");
+  await expect(button("获取可用模型")).toHaveCount(0);
   await button("关闭").click();
   await button("切换主题").click();
   await page.setViewportSize({ width: 390, height: 844 });
@@ -53,6 +89,7 @@ test("连接、路由、会话、并行任务和名单编辑", async ({ page }) 
   await button("复测").click();
   await expect(page.getByRole("status")).toContainText("测试通过");
   await button("编辑连接 测试模型").click();
+  await expect(protocol).toHaveValue("openai");
   await page.getByLabel("显示名称").fill("测试模型 B");
   await expect(button("保存修改")).toBeDisabled();
   await button("测试连接").click();
@@ -69,7 +106,26 @@ test("连接、路由、会话、并行任务和名单编辑", async ({ page }) 
     await page.getByLabel("输入任务").fill(text);
     await button("发送").click();
   };
-  await send("介绍一下路由");
+  // Hold the post-run state refresh while inspecting the saved answer.
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(
+    "**/api/state",
+    async (route) => {
+      await hold;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  try {
+    await send("介绍一下路由");
+    await expect(button("有帮助")).toBeVisible();
+    await expect(page.locator(".answer")).toHaveCount(1);
+  } finally {
+    release();
+  }
   await expect(page.getByText(/执行完成介绍一下路由/)).toBeVisible();
   await expect(button("发送")).toBeVisible();
   await button("多任务").click();

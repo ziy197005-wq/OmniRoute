@@ -14,6 +14,8 @@ def local_runtime(a):
 
 
 def native(a):
+    if "protocol" in a:
+        return a["protocol"] == "ollama"
     return (
         a.get("provider") == "Ollama"
         and a.get("url", "").rstrip("/") in (BASE, ENDPOINT)

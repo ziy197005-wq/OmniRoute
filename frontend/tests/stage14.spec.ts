@@ -41,14 +41,19 @@ test("路由备份和导入草稿", async ({ page, request }) => {
   for await (const chunk of file) content += chunk;
   expect(content).not.toContain("127.0.0.1");
   const config = JSON.parse(content);
+  expect(config.links[0].protocol).toBe("openai");
+  delete config.links[0].protocol;
   config.settings.timeout = 88;
+  await page.getByLabel("配置文件", { exact: true }).setInputFiles({
+    name: "routes.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(config)),
+  });
+  await expect(page.getByText(/旧备份，请手动确认协议/)).toBeVisible();
+  await expect(button("载入草稿")).toBeDisabled();
   await page
-    .getByLabel("配置文件", { exact: true })
-    .setInputFiles({
-      name: "routes.json",
-      mimeType: "application/json",
-      buffer: Buffer.from(JSON.stringify(config)),
-    });
+    .getByLabel("映射 " + config.links[0].name)
+    .selectOption(config.links[0].id);
   await expect(button("载入草稿")).toBeEnabled();
   await page.screenshot({ path: "test-results/backup.png" });
   await button("载入草稿").click();

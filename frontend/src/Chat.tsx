@@ -317,6 +317,9 @@ export function Chat({
       }
       const next: Conversation = await api("chats/" + p.chat);
       if (!p.queued && next.turns.length) uploads.complete(next.turns.at(-1)!);
+      // Replace the streaming draft in the same render as the saved turn.
+      live(undefined);
+      merge(false);
       setChat(next);
       if (
         p.queued &&

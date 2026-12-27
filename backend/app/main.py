@@ -18,6 +18,7 @@ from pypdf import PdfReader
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import (
+    adapters,
     routing,
     ollama,
     workspace,
@@ -92,7 +93,7 @@ async def invalid(_, e):
 
 @app.exception_handler(Failure)
 async def failed(_, e):
-    return JSONResponse({"detail": str(e)}, 400)
+    return JSONResponse({"detail": str(e), "code": e.code}, 400)
 
 
 def listing():
@@ -110,6 +111,7 @@ def state():
     s = settings()
     logs = all_items("log", 1000)
     return dict(
+        protocols=adapters.catalog(),
         agents=[public(a) for a in models.values()],
         profiles=performance.profiles(models, logs),
         weights=performance.WEIGHTS,
@@ -153,35 +155,7 @@ async def local():
 
 @app.post("/api/models")
 async def discover(c: Connection):
-    if ollama.native(c.model_dump()):
-        result = await local()
-        if not result["online"]:
-            raise Failure("请先启动本机 Ollama 服务")
-        if not result["models"]:
-            raise Failure("本机 Ollama 中还没有支持对话的模型")
-        return {
-            "models": [m["model"] for m in result["models"]],
-            "details": result["models"],
-        }
-    if c.kind in ("codex", "claude"):
-        raise Failure("CLI 请使用本地模型名称")
-    headers = {"Authorization": "Bearer " + c.key} if c.key else {}
-    try:
-        async with httpx.AsyncClient(timeout=12.0, headers=headers) as client:
-            r = await client.get(c.url.rstrip("/") + "/models")
-            r.raise_for_status()
-            models = sorted(
-                {
-                    row["id"]
-                    for row in r.json()["data"]
-                    if isinstance(row.get("id"), str)
-                }
-            )
-            if models:
-                return {"models": models}
-    except (httpx.HTTPError, ValueError, KeyError, AttributeError, TypeError):
-        pass
-    raise Failure("未能读取模型列表，请核对地址和密钥，或手动填写模型 ID")
+    return await providers.discover(c)
 
 
 async def probe(agent):
@@ -207,7 +181,7 @@ async def recheck(id: str):
     try:
         health = await probe(agent)
     except Failure as e:
-        health = {"ok": False, "at": time.time(), "error": str(e)}
+        health = {"ok": False, "at": time.time(), "error": str(e), "code": e.code}
     if get("agent", id) != agent:
         raise Failure("连接已变更，请刷新")
     put("agent", id, {**agent, "health": health})
@@ -255,7 +229,12 @@ async def add(body: Save):
         cipher = protect(id, c.key)
     except Exception:
         raise Failure("系统凭据保护不可用，未保存密钥")
-    same_model = previous and previous["model"] == c.model and previous["url"] == c.url
+    same_model = (
+        previous
+        and previous["model"] == c.model
+        and previous["url"] == c.url
+        and previous["protocol"] == c.protocol
+    )
     put(
         "agent",
         id,

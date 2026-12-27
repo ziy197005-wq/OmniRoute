@@ -8,8 +8,15 @@ from fastapi import Request
 root = tempfile.TemporaryDirectory()
 os.environ["OMNI_HOME"] = root.name
 from backend.app.main import app
+from backend.app import ollama
 from fastapi import FastAPI
 
+
+async def empty_inventory():
+    return []
+
+
+ollama.inventory = empty_inventory
 server = FastAPI()
 
 

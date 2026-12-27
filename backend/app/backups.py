@@ -3,7 +3,8 @@
 import time
 import uuid
 from typing import Literal
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, model_validator
+from .adapters import ADAPTERS
 from .providers import Failure
 from .store import Settings, put, agents, settings, sql
 
@@ -15,6 +16,15 @@ class Link(BaseModel):
     model: str = Field(max_length=140)
     kind: str = Field(max_length=20)
     provider: str = Field(max_length=40)
+    protocol: str | None = None
+
+    @model_validator(mode="after")
+    def check_protocol(self):
+        if self.protocol is not None:
+            adapter = ADAPTERS.get(self.protocol)
+            if not adapter or self.kind not in adapter.kinds:
+                raise ValueError("备份中的协议或能力不可用")
+        return self
 
 
 class Config(BaseModel):
@@ -71,8 +81,13 @@ def resolve(body):
         raise Failure("备份引用不完整，请核对模型映射")
     models = agents()
     for key, id in mapping.items():
-        if id not in models or models[id]["kind"] != links[key].kind:
-            raise Failure("请为每个角色选择已测试保存且能力相同的连接")
+        link = links[key]
+        if (
+            id not in models
+            or models[id]["kind"] != link.kind
+            or (link.protocol and models[id]["protocol"] != link.protocol)
+        ):
+            raise Failure("请选择已测试保存且符合备份能力和协议的连接")
 
     def mapped(id):
         return mapping[id] if id else ""

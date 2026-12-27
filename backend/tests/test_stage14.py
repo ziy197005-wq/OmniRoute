@@ -78,7 +78,15 @@ def test_config_backup(client, monkeypatch):
     data = client.get("/api/config").json()
     assert data["history"][0]["config"]["settings"]["timeout"] == 120
     current = data["current"]
-    assert set(current["links"][0]) == {"name", "kind", "model", "provider", "id"}
+    assert set(current["links"][0]) == {
+        "name",
+        "kind",
+        "model",
+        "provider",
+        "id",
+        "protocol",
+    }
+    assert current["links"][0]["protocol"] == "openai"
     assert connection["url"] not in json.dumps(data)
     assert (
         client.post(
@@ -96,6 +104,21 @@ def test_config_backup(client, monkeypatch):
     for _ in range(12):
         assert client.post("/api/config/backup", json={}).is_success
     assert len(client.get("/api/config").json()["history"]) == 10
+
+
+def test_protocol_mapping_and_legacy_import(client, monkeypatch):
+    a, _ = setup(monkeypatch, client)
+    current = client.get("/api/config").json()["current"]
+    link = current["links"][0]
+    body = dict(config=current, mapping={a: a})
+    link["protocol"] = "unknown"
+    assert client.post("/api/config/inspect", json=current).status_code == 422
+    link["protocol"] = "ollama"
+    assert client.post("/api/config/preview", json=body).status_code == 400
+    del link["protocol"]
+    assert client.post("/api/config/inspect", json=current).is_success
+    assert client.post("/api/config/preview", json=body).json()["router"] == a
+    assert store.get("agent", a)["protocol"] == "openai"
 
 
 @pytest.mark.parametrize(

@@ -10,6 +10,9 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field, model_validator
 
+from . import adapters
+from .protocols import Failure, protocol_for
+
 ROOT = Path(__file__).resolve().parents[2]
 HOME = Path(os.getenv("OMNI_HOME", ROOT / ".local"))
 HOME.mkdir(parents=True, exist_ok=True)
@@ -34,14 +37,21 @@ def put(kind, id, data):
     )
 
 
+def decode(kind, body):
+    record = json.loads(body)
+    if kind == "agent" and "protocol" not in record:
+        record["protocol"] = protocol_for(record)
+    return record
+
+
 def get(kind, id, default=None):
     rows = sql("select body from items where kind=? and id=?", kind, id)
-    return json.loads(rows[0][0]) if rows else default
+    return decode(kind, rows[0][0]) if rows else default
 
 
 def all_items(kind, limit=500):
     return [
-        json.loads(row[0])
+        decode(kind, row[0])
         for row in sql(
             "select body from items where kind=? order by ts desc,rowid desc limit ?",
             kind,
@@ -90,6 +100,7 @@ class Connection(BaseModel):
     url: str = ""
     key: str = Field(default="", repr=False, max_length=4096)
     kind: Literal["chat", "vision", "image", "codex", "claude"] = "chat"
+    protocol: str = Field(default_factory=protocol_for, min_length=1, max_length=32)
     history: bool = True
     files: bool = True
     tools: Literal["off", "read", "check"] = "off"
@@ -98,6 +109,10 @@ class Connection(BaseModel):
 
     @model_validator(mode="after")
     def validate_endpoint(self):
+        try:
+            adapters.select(self.model_dump(exclude={"key"}))
+        except Failure as exc:
+            raise ValueError(str(exc)) from exc
         if not self.name.strip() or self.model.startswith("-"):
             raise ValueError("模型名称无效")
         if self.kind in ("codex", "claude"):

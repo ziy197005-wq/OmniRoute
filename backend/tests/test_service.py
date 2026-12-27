@@ -1,11 +1,124 @@
 import asyncio, json, time
 import pytest
-from backend.app import main, providers, routing
+from backend.app import main, ollama, providers, routing, store
 
 
 connection = dict(
     provider="custom", model="model", name="a", url="http://localhost:9000/v1"
 )
+
+
+@pytest.mark.parametrize(
+    "provider,kind,url,expected",
+    [
+        ("Claude", "chat", "https://example.invalid/v1", "openai"),
+        ("Gemini", "vision", "https://example.invalid/v1", "openai"),
+        ("Ollama", "chat", ollama.BASE, "ollama"),
+        ("Ollama", "vision", ollama.ENDPOINT + "/", "ollama"),
+        ("Ollama", "image", ollama.ENDPOINT, "openai"),
+        ("Ollama", "chat", "https://example.invalid/v1", "openai"),
+        ("custom", "chat", ollama.ENDPOINT, "openai"),
+        ("Codex CLI", "codex", "", "cli"),
+        ("Codex + Ollama", "codex", "", "cli"),
+        ("Claude Code", "claude", "", "cli"),
+    ],
+)
+def test_legacy_protocol(client, provider, kind, url, expected):
+    old = dict(connection, provider=provider, kind=kind, url=url)
+    assert store.Connection(**old).protocol == expected
+    store.put("agent", "old", dict(old, id="old", cipher=""))
+    agent = client.get("/api/state").json()["agents"][0]
+    assert agent["protocol"] == expected
+    assert ollama.native(agent) == (expected == "ollama")
+    assert "protocol" not in json.loads(
+        store.sql("select body from items where kind='agent'")[0][0]
+    )
+
+
+def test_protocol_gate_and_history(client, monkeypatch):
+    async def mock(*args):
+        return "ok"
+
+    monkeypatch.setattr(providers, "request", mock)
+    old = dict(connection, provider="Ollama", url=ollama.ENDPOINT, kind="chat")
+    store.put("agent", "old", dict(old, id="old", cipher="", history=True, files=True))
+    store.put(
+        "log",
+        "past",
+        dict(
+            agent="old",
+            role="执行",
+            ok=False,
+            elapsed=1,
+            at=time.time(),
+            input=7,
+            output=1,
+        ),
+    )
+    assert client.post("/api/settings", json=dict(smart=False, pool=["old"])).is_success
+    assert client.post("/api/plan", json={"text": "hi"}).is_success
+    assert client.get("/api/state").json()["profiles"]["old"]["calls"] == 1
+    compatible = dict(old, protocol="openai")
+
+    def ticket(config):
+        return client.post("/api/test", json=config).json()["ticket"]
+
+    def edit(config, token):
+        return client.post(
+            "/api/agents", json=dict(connection=config, ticket=token, replace="old")
+        )
+
+    assert edit(dict(old, protocol="ollama"), ticket(old)).is_success
+    assert client.get("/api/state").json()["profiles"]["old"]["calls"] == 1
+    token = ticket(old)
+    assert edit(compatible, token).status_code == 400
+    assert edit(old, token).status_code == 400
+    plan = client.post("/api/plan", json={"text": "hi"}).json()
+    assert edit(compatible, ticket(compatible)).is_success
+    assert (
+        client.post("/api/run", json=dict(id=plan["id"], agents=["old"])).status_code
+        == 400
+    )
+    state = client.get("/api/state").json()
+    agent = state["agents"][0]
+    assert agent["revision"] and agent["protocol"] == "openai"
+    assert not ollama.native(agent)
+    assert state["profiles"]["old"]["calls"] == 0
+    assert state["budget"]["tokens"] == 8
+    s = store.Settings(pool=["old", "b"], fallback="b", cooldown=60)
+    models = {"old": agent, "b": dict(name="b")}
+    assert (
+        routing.execution_order(dict(agent="old", choices=s.pool), s, models, False)[0]
+        == s.pool
+    )
+    asyncio.run(providers.call(agent, "hi", "执行", 3))
+    state = client.get("/api/state").json()
+    assert state["profiles"]["old"]["calls"] == 1
+    assert state["logs"][0]["revision"] == agent["revision"]
+    assert state["logs"][0]["protocol"] == "openai"
+    assert edit(old, ticket(old)).is_success
+    assert store.get("agent", "old")["revision"] != agent["revision"]
+    assert client.get("/api/state").json()["profiles"]["old"]["calls"] == 0
+
+
+def test_reject_unknown_protocols_and_mismatches(client):
+    assert set(client.get("/api/state").json()["protocols"]) == {
+        "openai",
+        "ollama",
+        "cli",
+    }
+    for fields in [
+        dict(protocol="future"),
+        dict(protocol="cli"),
+        dict(protocol="openai", kind="codex", url=""),
+        dict(protocol="ollama"),
+        dict(protocol="ollama", kind="image", url=ollama.ENDPOINT),
+    ]:
+        for path in ("models", "test"):
+            assert (
+                client.post("/api/" + path, json={**connection, **fields}).status_code
+                == 422
+            )
 
 
 def setup(monkeypatch, c, smart=False):
