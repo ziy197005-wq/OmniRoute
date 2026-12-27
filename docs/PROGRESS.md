@@ -4,10 +4,11 @@
 
 ## 当前进度
 
-- **最近更新**　2026-12-26，交接文档建立。
+- **最近更新**　2026-12-27，01 已验收。06、07 独立部分并行中，尚待联调。
 - **稳定基线**　v0.16.0，`cc309ff40ce50c1bef90486ca6822814284f4fce`。该版已发布到私有仓库三个分支。交接文档在 `dev` 继续维护，文档提交不改变应用版本。
-- **当前工作**　没有进行中的功能开发。v0.17.0 为建议范围，7 个开发模块与 1 次发布验收均未开始。
-- **下一步**　复制 [01 协议公共层提示词](PROMPTS.md#p01)。先检查旧连接的协议判定、测试凭证和备份结构。已有改动或不确定上次停在哪里时用 [00 接续](PROMPTS.md#p00)。
+- **当前工作**　01 功能提交 `ab7f958` 在本地 dev，未推送。已交付协议选择、适配入口、旧配置与备份兼容、凭证和版本隔离。详见[公共约定](#待交接的公共约定)。
+- **验收**　01 与已跟踪的基线后端 95 通过、4 实机跳过（含重点 51 通过），Ruff、前端构建和 Edge 16 项通过。未验证真实云端、Ollama、CLI 和桌面包。失败与复验见日志。
+- **下一步**　[02 Claude 原生 API](PROMPTS.md#p02)。先核对 `ab7f958` 和 [适配约定](ARCHITECTURE.md#协议与适配器)，再核对 Anthropic 官方文档并记录日期与链接。保护 06、07 的独立文件和 `docs/parallel/`。
 - **已知阻塞**　离线开发无已知阻塞。没有获准使用的云端付费测试额度，真实云端验证单列。
 - **工作位置**　`D:\Codex_workplace\OmniRoute`，开发分支 `dev`。详细工作约定见 [开发交接](HANDOFF.md)。
 
@@ -22,13 +23,13 @@
 
 | 对话 | 责任模块 | 依赖或交接输入 | 状态 | 功能提交 | 验收证据或下一动作 |
 | --- | --- | --- | --- | --- | --- |
-| [01](PROMPTS.md#p01) | 协议公共层 | v0.16.0 | 待开始 | — | 确定协议字段与旧配置默认行为 |
+| [01](PROMPTS.md#p01) | 协议公共层 | v0.16.0 | 已验收 | `ab7f958` | 后端重点 51、全量 95 通过，4 实机跳过。构建与 Edge 16 项通过 |
 | [02](PROMPTS.md#p02) | Claude 原生 API | 01 的调用与用量约定 | 待开始 | — | 独立适配和模拟服务 |
 | [03](PROMPTS.md#p03) | Gemini 原生 API | 01 的约定，复用 02 测试组织 | 待开始 | — | 独立适配与跨协议回归 |
 | [04](PROMPTS.md#p04) | 多图片理解 | 01–03 的协议能力 | 待开始 | — | 先核对数量、顺序和请求体上限 |
 | [05](PROMPTS.md#p05) | 定时健康检查 | 01 的能力与错误分类 | 待开始 | — | 明确自动检查与手动测试的计费区别 |
-| [06](PROMPTS.md#p06) | 路由模拟与解释 | 现有规则，04、05 的联调结果 | 待开始 | — | 用固定样本对照真实决策 |
-| [07](PROMPTS.md#p07) | 模型对比面板 | 01、05 的版本与日志口径 | 待开始 | — | 定义筛选窗口、分母和缺失值 |
+| [06](PROMPTS.md#p06) | 路由模拟与解释 | 现有规则，04、05 的联调结果 | 进行中 | — | 独立部分并行中，尚待联调 |
+| [07](PROMPTS.md#p07) | 模型对比面板 | 01、05 的版本与日志口径 | 进行中 | — | 独立部分并行中，尚待联调 |
 | [08](PROMPTS.md#p08) | 集成验收与发布 | 01–07 的已验收提交或用户调整后的范围 | 待开始 | — | 核验实际范围、测试、构建与分支 |
 
 ## 待交接的公共约定
@@ -37,7 +38,7 @@
 
 | 责任对话 | 必填结果 | 当前记录 |
 | --- | --- | --- |
-| 01 | 协议字段、老数据默认值、适配入口、能力声明、错误和用量结构、备份兼容 | 待定 |
+| 01 | 协议字段、老数据默认值、适配入口、能力声明、错误和用量结构、备份兼容 | [协议与适配器](ARCHITECTURE.md#协议与适配器)。`Connection.protocol` 独立于 provider、kind。旧 CLI → cli，旧本机 Ollama 对话/视觉 → ollama，其他 → openai。按 `protocols.Adapter` 在 `adapters.ADAPTERS` 注册，`state.protocols` 公示能力，`providers.discover/request/call` 统一入口。单图、同步增量和完整最终值。用量 prompt_tokens、completion_tokens，未知为 null。失败 Failure.code 和日志 errorCode，取消继续抛出。协议变更重测并换 revision。routes.1 新引用核对协议，旧引用手动映射同能力连接。 |
 | 02、03 | 各自的模型发现、文本、视觉、流式、用量、限制及官方文档核对日期 | 待定 |
 | 04 | 数量与总大小、顺序、授权及重试索引、各协议支持情况 | 待定 |
 | 05 | 检查模式、默认值、周期、超时、预算策略、健康状态有效期 | 待定 |
@@ -79,3 +80,14 @@
 ### 2026-12-26 · 建立交接基线
 
 按 `cc309ff` 源码、提交记录与 v0.16.0 验收结果建立分工，新增交接说明、进度表和独立提示词。未开始 v0.17.0 的功能开发。下一项为 01。
+
+### 2026-12-27 · 01 协议公共层与兼容性 · 已验收
+
+- 12 月 26 日接手时 dev 和 origin/dev 均为 `d024f94`，父提交为 `cc309ff`，工作区干净。27 日从中断的未提交代码继续。功能提交 `ab7f958`，在 dev 本地提交，未推送。只读 `git ls-remote --heads origin dev` 核对远端为 `d024f94`。未改 main、test 和应用版本。
+- 后端改动位于 `backend/app/{protocols,adapters,store,providers,main,ollama,backups}.py`。前端改动位于 `frontend/src/{core,Control,Backups,Chat}.tsx`。更新 `docs/ARCHITECTURE.md`、浏览器模拟服务及下列测试。协议进入五分钟单次测试摘要，协议变化换版本，沿用连接 ID 并清除待执行计划。旧版本样本不参与新版本表现与冷却，预算仍含历史。未接入两家原生协议。
+- 02、03 复用 `protocols.Adapter`、`adapters.ADAPTERS`、`providers.discover/request/call`，参考 `test_runtime.py::test_registered_adapter_roundtrip` 和 `mock_http`。05 使用 `adapters.catalog()`、`Failure.code` 和日志 `errorCode`，自动检查不得借用「测试」预算豁免或混入「执行」样本。版本与测试摘要见 `test_service.py::test_protocol_gate_and_history`，导入见 `test_stage14.py::test_protocol_mapping_and_legacy_import`。
+- **离线后端**　未启用三个 OMNI_TEST 实机开关。每轮将 OMNI_HOME 指向全新临时目录，使用 `.venv\Scripts\python.exe -X utf8 -m pytest -q <文件> --basetemp "$env:OMNI_HOME/cases" --tb=short -rs`。重点 `backend/tests/` 下 test_service.py、test_runtime.py、test_stage14.py 合计 51 通过。全量文件用 `(git ls-files 'backend/tests/test_*.py')`，95 通过、0 失败、4 跳过（test_live_dispatch 1、test_live_mixed 2、test_live_ollama 1）。FastAPI TestClient 有一条 httpx 弃用提示。Ruff `check backend desktop.py serve.py --select E9,F --exclude '*route_preview*' --exclude '*model_comparison*'`、`git diff --check` 与暂存差异检查通过。
+- **前端**　`npm.cmd --prefix frontend run build` 通过。18767 临时库、模拟服务和模拟本机清单。执行 `npm.cmd --prefix frontend test -- flow.spec.ts performance.spec.ts project.spec.ts stage14.spec.ts stage15.spec.ts stage16.spec.ts usage.spec.ts workflows.spec.ts --trace retain-on-failure`，最终 Edge 16 通过、0 失败、0 跳过。未纳入并行开发中的独立测试。
+- **失败与复验**　沙箱内 pytest 临时目录 WinError 5、Vite realpath EPERM，改在沙箱外隔离运行后通过。早期 flow 精确标签定位超时，改按下拉框角色与名称定位，flow 和 stage14 合计 4 项通过。中断前 workflows「空响应暂停后续派发」出现一次网络错误，单独 `workflows.spec.ts --grep 空响应` 通过，网络原因未复现。恢复后首次全量 15 通过、1 失败，同一用例恢复时出现双份回答。flow 暂缓 /api/state 刷新稳定复现 2 份，Chat 载入最终轮次时同步清除草稿后重建，全量通过。
+- **未验与归属**　没有调用付费云端、真实 Ollama 或已登录 CLI，未打桌面包。01 无遗留未提交文件。06、07 独立部分并行中，route_preview、RoutePreview、model_comparison、ModelComparison 源码、测试和 `docs/parallel/` 均由对应会话负责，尚待联调。
+- **下一项**　[02](PROMPTS.md#p02) 先核对前置提交和适配约定，查阅并记录官方文档。验收须覆盖原生发现、文本、单图、流式、规划、用量、错误、取消和协议切换，同时保留 Claude 兼容入口和 Claude Code CLI。
