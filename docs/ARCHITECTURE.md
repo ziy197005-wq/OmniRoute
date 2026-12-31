@@ -22,6 +22,8 @@
 | --- | --- | --- | --- |
 | `openai` | chat、vision、image | 基址下的 /models | 对话使用 /chat/completions，无回调时请求 JSON，有回调时请求 SSE，也接受一次性 JSON。图片生成单独走 /images/generations，返回 PNG 数据 URL 或 HTTPS 链接 |
 | `ollama` | chat、vision | 本机 /api/tags 与 /api/show，附能力和大小 | 仅限 `ollama.BASE` 或 `ollama.ENDPOINT`，实际走 /api/chat，保留规划 Schema 和系统指令，以 done 结束 |
+| `anthropic` | chat、vision | 官方 /v1/models 分页 | /v1/messages，使用 x-api-key，流式校验停止原因及 message_stop，输入包含已报告的缓存读写 |
+| `gemini` | chat、vision | /models 分页 | x-goog-api-key，generateContent 或 streamGenerateContent，要求 STOP，输出含已报告的思考用量 |
 | `cli` | codex、claude | 手填或使用本机默认模型 | 复用原 CLI 沙箱和授权路径，返回最终文本。Codex + Ollama 仍使用隔离目录 |
 
 旧请求和 SQLite 记录缺少字段时由 `protocols.protocol_for` 还原原路径。codex、claude 走 cli。仅服务商为 Ollama、地址去尾斜杠后匹配上述本机地址且能力为 chat 或 vision 时走 ollama。其余均走 openai，包括 Claude 和 Gemini 兼容预设、Ollama 代理和图片生成。单条和批量读取在内存中补齐，不批量改库。显式选择优先，同一 Ollama 地址可选择兼容协议。
@@ -32,11 +34,17 @@
 
 1. 在独立文件实现 `protocols.Adapter` 的异步函数，使用 `protocols.Failure`，避免反向导入 store 或 providers。实现并模拟验证后在 `adapters.ADAPTERS` 注册，再调整预设地址和表单。兼容预设的旧配置保持原协议。未实现的协议不注册。
 2. 可选的 `discover(agent, key) -> Discovery` 返回 `models: list[str]`，可附按模型 ID 对应的 `details`（model、kind、size）。无发现能力时置空。列表不可用可手填。走 `providers.discover`，总超时 12 秒，无测试凭证和执行样本。
-3. `generate(agent, prompt, picture, usage, emit, key) -> str` 接收去掉 key 和 cipher 的配置副本及单独的明文密钥。picture 为空串或单张完整数据 URL，仅 vision 可接收。适配器负责编码、鉴权和清理资源。`emit` 为空时返回最终值。有回调时同步按序发送可见增量，禁止发送思考、凭据或完整结果的重复副本。返回完整拼接文本，结束前不能报成功。兼容 SSE 要求 `[DONE]` 或明确的 finish_reason，拒绝断流、长度截断、拦截与错误。公共层检查最终值非空。Chat 载入已保存的轮次时同步清除流式草稿，避免等待统计刷新时重复显示回答。
+3. `generate(agent, prompt, picture, usage, emit, key) -> str` 接收去掉 key 和 cipher 的配置副本及单独的明文密钥。picture 为空串、单张完整数据 URL 或有序的多图 URL 列表，仅 vision 可接收。适配器负责编码、鉴权和清理资源。`emit` 为空时返回最终值。有回调时同步按序发送可见增量，禁止发送思考、凭据或完整结果的重复副本。返回完整拼接文本，结束前不能报成功。兼容 SSE 要求 `[DONE]` 或明确的 finish_reason，拒绝断流、长度截断、拦截与错误。公共层检查最终值非空。Chat 载入已保存的轮次时同步清除流式草稿，避免等待统计刷新时重复显示回答。
 4. 更新同一个 `Usage` 字典的 `prompt_tokens` 和 `completion_tokens`，填累计值。缺失、负数或非整数按未知处理，零有效。`providers.call` 按输入输出每百万单价计费，任一用量或单价缺失则费用为空。失败和取消也保留已知用量。日志新增 protocol 和 errorCode，保留 agent、revision、ok、cancelled 和原有计费字段。
 5. 可预见的失败抛 `Failure(安全提示, code)`，不要透传上游正文、地址、请求头或异常原文。HTTP 异常交给公共层，401/403 为 auth，429 为 rate_limit，其余为 http。另有 network、timeout、invalid_response、empty、incomplete、length、blocked、service、configuration、discovery、budget。调用异常的 API 响应和复测失败记录带 code。取消时释放流或子进程并继续抛出 `asyncio.CancelledError`，日志标记 cancelled。适配器不自行重试、记账或绕过预算。
 
 02、03 可复用 `test_runtime.py::test_registered_adapter_roundtrip` 和 `mock_http`。05 可读取协议能力及错误分类。手动测试使用「测试」角色享受预算豁免，自动检查须另用非执行角色并遵守预算，写回前核对连接是否变化。
+
+## 定时检查、预演和模型对比
+
+- `POST /api/agents/{id}/health-check` 按版本启停列表检查，默认关闭，周期 5、15、30 或 60 分钟。lifespan 调度器最多并行检查 4 条连接，单连接不重叠，超时 12 秒。先检查预算，编辑或删除时清除授权。最新结果独存于 health_check，有效一个周期，通过 healthChecks 和 GET /api/health-checks 返回，不写调用日志。
+- `POST /api/route-preview` 只读草稿，复用 local、eligible、execution_order 和 distribute。多任务读取资源快照，图片按 imageCount 计算上限。手动复测与定时结果分列，后者不影响排序。预演不生成计划、不校验实际预算或文件授权，不调用模型。
+- state.comparison 先截取最近 100、300、1,000 条全局日志，再按连接 ID、当前 revision 和用途分组。成功率分母排除取消，耗时取成功项有效值中位数。已知估算费用含失败和取消，未知次数单列。手动复测进入测试组。对比不改变选模样本或月度预算。
 
 ## 调度
 
@@ -97,11 +105,13 @@
 
 按本机自然月从完整日志汇总已知 Token 和费用，分别统计缺失次数。前端在任一项达到 80% 时提醒。可选限额在规划、执行认领及发起模型调用前检查。连接测试除外。并发任务按已记录用量判定，未为在途请求预留额度。
 
-备用候选只从当前任务的可选连接和调度名单中取值，按规则、全局和额外顺位去重。冷却依据同一连接版本最近一次未取消的执行结果。所有候选都在冷却时只试原模型。用户指定、手动改派、项目任务及图片生成和 CLI 的失败不会触发后续切换。会话保存切换轨迹。
+备用候选只从当前任务的可选连接和调度名单中取值，按规则、全局和额外顺位去重。冷却依据同一连接版本最近一次未取消的执行结果。所有候选都在冷却时只试原模型。用户指定、手动改派、普通附件、项目任务及图片生成和 CLI 的失败不会触发后续切换。会话保存切换轨迹。
 
 ## 普通附件和单项重试
 
-浏览器按实际发送内容计算 SHA-256。文档使用 UTF-8 文本，PDF 使用本机提取的文本，图片使用完整数据 URL。规划请求只携带附件描述符。路由模型接收附件类别，不接收文件名、指纹或正文。执行请求通过 delivery 提交内容、逐项文件索引及汇总许可。服务端校验内容指纹、总量、连接能力、接收范围和汇总权限。每个执行者只看到获准的附件。旧版单文件输入字段不能与新描述符混用。
+文档与图片分开发送。四种视觉协议均最多 6 张，单张 5,500,000 字节，合计 7,000,000 字节，请求体含编码最多 10,000,000 字节。规划只提供类别与张数给模型，imageLimits 限定每个接收者。改派清空该项授权，按原索引升序发图，失败只补该项原图。
+
+浏览器按实际发送内容计算 SHA-256。文档使用 UTF-8 文本，PDF 使用本机提取的文本，图片使用完整数据 URL。规划请求只携带附件描述符。路由模型接收附件类别和张数，不接收文件名、指纹或正文。执行请求通过 delivery 提交内容、逐项文件索引及汇总许可。服务端校验内容指纹、总量、连接能力、接收范围和汇总权限。每个执行者只看到获准的附件。旧版单文件输入字段不能与新描述符混用。
 
 附件轮次记录描述符和各子任务收到的文件索引，不保存单独的正文副本。浏览器只在当前对话页暂存失败项需要的内容。重试复用原计划，仅允许提交该项原有的索引和内容。其他任务保持原样。服务端用 attemptId 校验最后一次执行，防止并发窗口中的旧重试覆盖更新后的结果。
 

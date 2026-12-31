@@ -128,6 +128,10 @@ def run(check):
                         .raise_for_status()
                         .json()
                     )
+                    preview = c.post(
+                        "/api/route-preview",
+                        json={"draft": state["settings"], "text": "demo"},
+                    ).raise_for_status().json()
                     asset = home.split('src="')[1].split('"')[0]
                     from backend.app.store import ROOT
 
@@ -140,6 +144,11 @@ def run(check):
                         or binary.content[:4] != b"\x00asm"
                         or "budget" not in state
                         or "weights" not in state
+                        or not {"openai", "ollama", "cli", "anthropic", "gemini"}
+                        <= state["protocols"].keys()
+                        or state["healthChecks"] != {}
+                        or len(state["comparison"]["windows"]) != 3
+                        or "mode" not in preview
                         or queue["items"]
                         or config["current"]["format"] != "OmniRoute.routes.1"
                         or report["parser"] != "Python"
