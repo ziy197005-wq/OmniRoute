@@ -6,8 +6,10 @@ import tempfile
 
 import httpx
 
+from . import anthropic_native
 from . import ollama
-from .protocols import Adapter, Failure, protocol_for
+from .protocols import MAX_IMAGES, Adapter, Failure, protocol_for
+from . import gemini_native
 
 
 async def cli(agent, prompt):
@@ -201,7 +203,10 @@ async def compatible(agent, prompt, picture, usage, emit, key):
         content = (
             [
                 {"type": "text", "text": prompt},
-                {"type": "image_url", "image_url": {"url": picture}},
+                *(
+                    {"type": "image_url", "image_url": {"url": url}}
+                    for url in ([picture] if isinstance(picture, str) else picture)
+                ),
             ]
             if picture
             else prompt
@@ -255,12 +260,14 @@ async def compatible(agent, prompt, picture, usage, emit, key):
 
 
 ADAPTERS = {
+    "anthropic": anthropic_native.ADAPTER,
     "openai": Adapter(
         "OpenAI 兼容",
         ("chat", "vision", "image"),
         compatible,
         compatible_models,
         streaming=True,
+        max_images=MAX_IMAGES,
     ),
     "ollama": Adapter(
         "Ollama 本机原生",
@@ -269,8 +276,10 @@ ADAPTERS = {
         local_models,
         streaming=True,
         endpoints=(ollama.BASE, ollama.ENDPOINT),
+        max_images=MAX_IMAGES,
     ),
     "cli": Adapter("本机 CLI", ("codex", "claude"), generate_cli),
+    "gemini": gemini_native.ADAPTER,
 }
 
 

@@ -1,10 +1,10 @@
 import { useRef, useState } from "react";
-import { FileText, X, Upload, Check } from "lucide-react";
+import { ChevronLeft, ChevronRight, FileText, X, Upload, Check } from "lucide-react";
 import { api, Modal, type Attachment, type Plan, type Turn } from "./core";
 
 export const accept =
   ".pdf,.md,.txt,.csv,.json,.py,.ts,.js,image/jpeg,image/png,image/webp";
-type UploadFile = Attachment & { content: string };
+type UploadFile = Attachment & { content: string; size: number };
 
 async function read(f: File): Promise<UploadFile> {
   if (f.size > 5500000) throw Error(f.name + " 超过 5.5 MB");
@@ -52,7 +52,7 @@ async function read(f: File): Promise<UploadFile> {
     ),
     (b) => b.toString(16).padStart(2, "0"),
   ).join("");
-  return { name: f.name, kind: image ? "image" : "text", digest, content };
+  return { name: f.name, kind: image ? "image" : "text", digest, content, size: f.size };
 }
 function matching(f: Attachment, files: UploadFile[]) {
   return files.find(
@@ -82,7 +82,7 @@ export function useUploads(notice: (msg: string) => void) {
     try {
       const next = retry ? [...resend] : [...files];
       if (list.length > 6 || (!retry && files.length + list.length > 6))
-        throw Error("一次最多添加 6 份文档");
+        throw Error("一次最多添加 6 张图片或 6 份文档");
       for (const item of list) {
         const value = await read(item);
         if (retry) {
@@ -99,8 +99,13 @@ export function useUploads(notice: (msg: string) => void) {
             throw Error(value.name + " 已添加，请先移除同名文件");
           next.push(value);
         }
-        if (next.length > 1 && next.some((v) => v.kind === "image"))
-          throw Error("每次可发送一张图片或最多六份文档，请分开发送");
+        if (next.some((v) => v.kind !== value.kind))
+          throw Error("图片和文档请分开发送");
+        if (
+          value.kind === "image" &&
+          next.reduce((n, f) => n + f.size, 0) > 7_000_000
+        )
+          throw Error("图片合计最多 7 MB，请分批添加");
         if (
           next.reduce(
             (n, f) =>
@@ -136,7 +141,7 @@ export function useUploads(notice: (msg: string) => void) {
   function source(p: Plan) {
     return p.retry != null ? resend : files;
   }
-  function valid(p: Plan, rows: number[][]) {
+  function valid(p: Plan, rows: number[][], agents: string[]) {
     if (!p.attachments) return true;
     const required =
       p.retry != null ? wanted(p, p.retry) : p.attachments.map((_, j) => j);
@@ -152,13 +157,14 @@ export function useUploads(notice: (msg: string) => void) {
           (p.retry != null && p.retry !== i) ||
           p.attachments![0].kind !== "image" ||
           t.type !== "vision" ||
-          rows[i]?.includes(0),
+          (rows[i]?.length > 0 &&
+            rows[i].length <= (p.imageLimits?.[agents[i]] ?? 1)),
       )
     );
   }
-  function delivery(p: Plan, grants: number[][], merge: boolean) {
+  function delivery(p: Plan, grants: number[][], merge: boolean, agents: string[]) {
     if (!p.attachments) return undefined;
-    if (!valid(p, grants)) throw Error("请补齐附件并确认授权");
+    if (!valid(p, grants, agents)) throw Error("请补齐附件并确认授权");
     const contents = Object.fromEntries(
       [...new Set(grants.flat())].map((j) => [
         j,
@@ -207,11 +213,16 @@ export function Strip({
   disabled: boolean;
 }) {
   const [preview, view] = useState<UploadFile>();
+  function move(from: number, to: number) {
+    const next = [...uploads.files];
+    [next[from], next[to]] = [next[to], next[from]];
+    uploads.set(next);
+  }
   return (
     <>
       {!!uploads.files.length && (
         <div className="attachmentTray">
-          {uploads.files.map((f) => (
+          {uploads.files.map((f, i) => (
             <div className="attachmentChip" key={f.name}>
               <button
                 className="bare"
@@ -224,13 +235,38 @@ export function Strip({
                 ) : (
                   <FileText />
                 )}
-                <span>{f.name}</span>
+                <span>
+                  {f.kind === "image" && uploads.files.length > 1
+                    ? `${i + 1}. `
+                    : ""}
+                  {f.name}
+                </span>
                 {f.kind === "text" && (
                   <small>
                     {Array.from(f.content).length.toLocaleString()} 字符
                   </small>
                 )}
               </button>
+              {f.kind === "image" && uploads.files.length > 1 && (
+                <>
+                  <button
+                    className="bare"
+                    disabled={disabled || !i}
+                    aria-label={"前移 " + f.name}
+                    onClick={() => move(i, i - 1)}
+                  >
+                    <ChevronLeft />
+                  </button>
+                  <button
+                    className="bare"
+                    disabled={disabled || i === uploads.files.length - 1}
+                    aria-label={"后移 " + f.name}
+                    onClick={() => move(i, i + 1)}
+                  >
+                    <ChevronRight />
+                  </button>
+                </>
+              )}
               <button
                 className="bare"
                 disabled={disabled}
@@ -322,21 +358,29 @@ export function RetryFiles({
 export function DeliveryRows({
   plan,
   index,
+  agent,
   uploads,
   selected,
   change,
 }: {
   plan: Plan;
   index: number;
+  agent: string;
   uploads: Uploads;
   selected: number[];
   change: (v: number[]) => void;
 }) {
   const choices = wanted(plan, index);
   if (!choices.length) return <small>此任务只接收文字指令</small>;
+  const images = plan.attachments![0].kind === "image";
+  const limit = images ? (plan.imageLimits?.[agent] ?? 1) : 6;
   return (
     <div className="grants">
+      {choices.length > limit && (
+        <small>该模型每项最多接收 {limit} 张图片，请分开授权或改派。</small>
+      )}
       {choices.length > 1 &&
+        choices.length <= limit &&
         choices.every((j) =>
           matching(plan.attachments![j], uploads.source(plan)),
         ) && (
@@ -359,15 +403,19 @@ export function DeliveryRows({
               type="checkbox"
               aria-label={"任务 " + (index + 1) + " 接收 " + f.name}
               checked={selected.includes(j)}
-              disabled={!matching(f, uploads.source(plan))}
+              disabled={
+                !matching(f, uploads.source(plan)) ||
+                (!selected.includes(j) && selected.length >= limit)
+              }
               onChange={(e) =>
                 change(
                   e.target.checked
-                    ? [...selected, j]
+                    ? [...selected, j].sort((a, b) => a - b)
                     : selected.filter((k) => j !== k),
                 )
               }
             />
+            {images && plan.attachments!.length > 1 ? `图 ${j + 1} · ` : ""}
             {f.name}
           </label>
         );

@@ -94,7 +94,8 @@ def plan_schema(ids, multi, limit, kinds):
 async def chat(agent, prompt, picture, usage, emit, headers):
     msg = dict(role="user", content=prompt)
     if picture:
-        msg["images"] = [picture.split(",", 1)[1]]
+        images = [picture] if isinstance(picture, str) else picture
+        msg["images"] = [url.split(",", 1)[1] for url in images]
     messages = [msg]
     if agent.get("_system"):
         messages.insert(0, dict(role="system", content=agent["_system"]))

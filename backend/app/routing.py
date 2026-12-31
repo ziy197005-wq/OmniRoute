@@ -37,6 +37,8 @@ async def snapshot(tasks, models):
 def eligible(a, kind, file=False):
     if file and not a["files"]:
         return False
+    if file and kind == "vision":
+        return attachments.image_limit(a) > 0
     if kind in ("vision", "image"):
         return a["kind"] == kind
     return a["kind"] != "image"
@@ -153,9 +155,8 @@ async def plan(s, models, data, chat):
     if not pool:
         raise Failure("请先编辑允许参与调度的 Agent")
     text = data.text
-    picture = bool(
-        data.picture or (data.attachments and data.attachments[0].kind == "image")
-    )
+    image_count = attachments.image_count(data)
+    picture = bool(image_count)
     document = bool(data.document or (data.attachments and not picture))
     file = document or picture
     mode = (
@@ -271,7 +272,13 @@ type 可以为 simple、complex、code、vision（图片理解）、image（图�
 """
             )
             + json.dumps(candidates, ensure_ascii=False)
-            + f"\n附件：{'图片' if picture else '文档' if file else '无'}\n用户任务：{text}"
+            + f"\n附件：{'图片' if picture else '文档' if file else '无'}"
+            + (
+                f"共 {image_count} 张，需看图的任务使用 vision，用户稍后按项授权。"
+                if picture
+                else ""
+            )
+            + f"\n用户任务：{text}"
         )
         raw = await call(
             router, prompt, "拆分" if data.multi else "路由", s.timeout, chat["id"]
@@ -478,7 +485,10 @@ async def execute(
                         )
                     instruction += workspace.context(data.project, grant, t)
                 options, route = execution_order(
-                    t, s, models, p["mode"] == "manual" or data.project or files
+                    t,
+                    s,
+                    models,
+                    p["mode"] == "manual" or data.project or files or bool(data.picture),
                 )
                 error = ""
                 for id in options:
@@ -533,6 +543,8 @@ async def execute(
                                 pic,
                                 emit,
                             )
+                            if pic:
+                                output = attachments.redact_images(output, pic)
                             update(
                                 i,
                                 status="done",
@@ -546,6 +558,12 @@ async def execute(
                             if a["kind"] not in ("chat", "vision"):
                                 raise
                             error = str(e)
+                            if (
+                                isinstance(pic, list)
+                                and len(pic) > 1
+                                and "多图" not in error
+                            ):
+                                error += "。请确认所选模型支持多图，或分开发送。"
                             if attempt < s.retries:
                                 await asyncio.sleep(0.5 * (attempt + 1))
                     route.append(a["name"] + " 调用失败")

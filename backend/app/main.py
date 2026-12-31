@@ -19,6 +19,9 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import (
     adapters,
+    health_checks,
+    model_comparison,
+    route_preview,
     routing,
     ollama,
     workspace,
@@ -47,7 +50,12 @@ from .store import (
     sql,
 )
 
-app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+    lifespan=health_checks.scheduler.lifespan,
+)
 app.add_middleware(
     TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"]
 )
@@ -56,6 +64,7 @@ tickets = {}
 plans = {}
 running = {}
 busy = set()
+MAX_REQUEST_BYTES = 10_000_000
 
 
 @app.middleware("http")
@@ -66,8 +75,17 @@ async def guard(req: Request, next_call):
         or req.headers.get("x-omniroute") != "1"
     ):
         return JSONResponse({"detail": "请使用本地 OmniRoute 页面"}, 403)
-    if int(req.headers.get("content-length") or 0) > 10_000_000:
-        return JSONResponse({"detail": "文件过大"}, 413)
+    length = req.headers.get("content-length")
+    if length is not None and int(length) > MAX_REQUEST_BYTES:
+        return JSONResponse({"detail": "请求体超过 10 MB，请分批发送"}, 413)
+    if req.method == "POST" and (length is None or "transfer-encoding" in req.headers):
+        # Bound chunked uploads before JSON parsing. Replay via Starlette's body cache.
+        body = bytearray()
+        async for chunk in req.stream():
+            if len(body) + len(chunk) > MAX_REQUEST_BYTES:
+                return JSONResponse({"detail": "请求体超过 10 MB，请分批发送"}, 413)
+            body.extend(chunk)
+        req._body = bytes(body)
     res = await next_call(req)
     res.headers["Cache-Control"] = "no-store"
     res.headers["X-Frame-Options"] = "DENY"
@@ -112,8 +130,10 @@ def state():
     logs = all_items("log", 1000)
     return dict(
         protocols=adapters.catalog(),
+        healthChecks=health_checks.snapshot(models),
         agents=[public(a) for a in models.values()],
         profiles=performance.profiles(models, logs),
+        comparison=model_comparison.compare(models, logs),
         weights=performance.WEIGHTS,
         settings=s,
         budget=budget.report(s),
@@ -173,15 +193,29 @@ async def probe(agent):
     }
 
 
+@app.get("/api/health-checks")
+def scheduled_checks():
+    return health_checks.snapshot(agents())
+
+
+@app.post("/api/agents/{id}/health-check")
+async def schedule_check(id: str, body: health_checks.Schedule):
+    health_checks.scheduler.configure(id, body)
+    return scheduled_checks()
+
+
 @app.post("/api/agents/{id}/check")
 async def recheck(id: str):
     agent = get("agent", id)
     if not agent:
         raise Failure("连接已移除")
-    try:
-        health = await probe(agent)
-    except Failure as e:
-        health = {"ok": False, "at": time.time(), "error": str(e), "code": e.code}
+    async with health_checks.scheduler.manual_check(id):
+        if get("agent", id) != agent:
+            raise Failure("连接已变更，请刷新")
+        try:
+            health = await probe(agent)
+        except Failure as e:
+            health = {"ok": False, "at": time.time(), "error": str(e), "code": e.code}
     if get("agent", id) != agent:
         raise Failure("连接已变更，请刷新")
     put("agent", id, {**agent, "health": health})
@@ -235,6 +269,8 @@ async def add(body: Save):
         and previous["url"] == c.url
         and previous["protocol"] == c.protocol
     )
+    if previous:
+        health_checks.scheduler.disable(id)
     put(
         "agent",
         id,
@@ -303,6 +339,12 @@ async def preview_settings(body: backups.Import):
     return s
 
 
+@app.post("/api/route-preview")
+def preview_route(data: route_preview.PreviewInput):
+    sample = routing.resources() if data.multi else None
+    return route_preview.preview(data, agents(), resources=sample)
+
+
 @app.post("/api/settings")
 async def save_settings(s: Settings):
     validate(s)
@@ -334,6 +376,7 @@ async def delete_agent(id: str):
             r.agent = ""
         if r.backup == id:
             r.backup = ""
+    health_checks.scheduler.disable(id)
     remove("agent", id)
     put("settings", "global", s.model_dump())
     plans.clear()
@@ -534,6 +577,10 @@ async def plan(data: Input):
         if data.attachments:
             p["attachments"] = [file.model_dump() for file in data.attachments]
             p["confirm"] = True
+    if p.get("attachments") and p["attachments"][0]["kind"] == "image":
+        p["imageLimits"] = {
+            k: attachments.image_limit(models[k]) for k in s.pool if k in models
+        }
     if any(
         get("agent", id) != a
         for id, a in models.items()

@@ -235,18 +235,17 @@ export function Chat({
           }
         : undefined;
       show(undefined);
-      const r = await fetch("/api/run", {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          id: p.id,
-          agents: assigned,
-          decision,
-          delivery: uploads.delivery(p, grants, share),
-          remember: save,
-          grant,
-        }),
+      const body = JSON.stringify({
+        id: p.id,
+        agents: assigned,
+        decision,
+        delivery: uploads.delivery(p, grants, share, assigned),
+        remember: save,
+        grant,
       });
+      if (p.attachments && new Blob([body]).size > 10_000_000)
+        throw Error("请求体超过 10 MB，请分批发送");
+      const r = await fetch("/api/run", { method: "POST", headers, body });
       if (r.status === 409) {
         show({ ...p, resources: (await r.json()).resources });
         select(assigned);
@@ -364,7 +363,7 @@ export function Chat({
   );
   const valid =
     !ids.includes("") &&
-    (!plan || uploads.valid(plan, grants)) &&
+    (!plan || uploads.valid(plan, grants, ids)) &&
     (!plan?.project ||
       (plan.project.files.every((_, j) =>
         grants.some((row) => row.includes(j)),
@@ -662,7 +661,7 @@ export function Chat({
               </button>
             </div>
           )}
-          <Strip uploads={uploads} disabled={locked} />
+          <Strip uploads={uploads} disabled={locked || !!plan} />
           <textarea
             aria-label="输入任务"
             placeholder={
@@ -703,7 +702,7 @@ export function Chat({
             <button
               className="bare"
               aria-label="上传附件"
-              title="添加一张图片或最多六份文档"
+              title="最多 6 张图片（每张 5.5 MB，合计 7 MB）或 6 份文档"
               disabled={locked || !!project}
               onClick={() => input.current?.click()}
             >
@@ -795,9 +794,9 @@ export function Chat({
             <>
               <p className="hint">
                 只向勾选的执行者发送附件。本轮不自动切换备用模型，回答可能包含原文并保存在本机。
-                {plan.retry == null
-                  ? "每份附件至少分配一次。各任务只读取自己获准查看的文件。"
-                  : ""}
+                {plan.attachments[0].kind === "image" && plan.attachments.length > 1
+                  ? "图片按编号顺序发送。请确认接收多张图片的模型支持多图。"
+                  : plan.retry == null && "每份附件至少分配一次。"}
               </p>
               {plan.retry != null && (
                 <RetryFiles plan={plan} uploads={uploads} />
@@ -851,6 +850,7 @@ export function Chat({
                     <DeliveryRows
                       plan={plan}
                       index={i}
+                      agent={ids[i]}
                       uploads={uploads}
                       selected={grants[i] || []}
                       change={(row) =>
@@ -950,13 +950,14 @@ export function Chat({
           )}
           {plan.attachments && plan.retry == null && !valid && (
             <small className="missingFiles" role="status">
-              {plan.attachments[0].kind === "image"
-                ? "请为每个图片理解任务勾选图片。"
-                : "尚未分配的附件 · " +
-                  plan.attachments
-                    .filter((_, j) => !grants.some((g) => g.includes(j)))
-                    .map((f) => f.name)
-                    .join("、")}
+              {plan.attachments[0].kind === "image" &&
+                "每个图片理解任务至少选一张。"}
+              {plan.attachments.some((_, j) => !grants.some((g) => g.includes(j))) &&
+                "尚未分配的附件 · " +
+                plan.attachments
+                  .filter((_, j) => !grants.some((g) => g.includes(j)))
+                  .map((f) => f.name)
+                  .join("、")}
             </small>
           )}
           {(plan.project || plan.attachments) &&

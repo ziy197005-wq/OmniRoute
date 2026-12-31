@@ -106,6 +106,8 @@ def test_reject_unknown_protocols_and_mismatches(client):
         "openai",
         "ollama",
         "cli",
+        "anthropic",
+        "gemini",
     }
     for fields in [
         dict(protocol="future"),
@@ -113,6 +115,8 @@ def test_reject_unknown_protocols_and_mismatches(client):
         dict(protocol="openai", kind="codex", url=""),
         dict(protocol="ollama"),
         dict(protocol="ollama", kind="image", url=ollama.ENDPOINT),
+        dict(protocol="anthropic", kind="image", url="https://api.anthropic.com/v1"),
+        dict(protocol="gemini", kind="image"),
     ]:
         for path in ("models", "test"):
             assert (

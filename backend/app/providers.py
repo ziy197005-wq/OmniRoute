@@ -6,7 +6,7 @@ import httpx
 
 from .store import put, reveal, settings
 from . import adapters, budget, ollama
-from .protocols import Failure, protocol_for
+from .protocols import MAX_IMAGES, Failure, protocol_for
 
 
 async def discover(connection):
@@ -33,18 +33,51 @@ async def discover(connection):
     raise Failure("未能读取模型列表，请核对地址和密钥，或手动填写模型 ID", "discovery")
 
 
-async def request(agent, prompt, picture, usage, emit):
-    adapter = adapters.select(agent)
-    if picture and agent["kind"] != "vision":
-        raise Failure("该模型不支持图片理解", "configuration")
+def credentials(agent):
     config = dict(agent)
     key = config.pop("key", None)
     cipher = config.pop("cipher", "")
     if key is None and cipher:
         key = reveal(agent["id"], cipher)
+    return config, key or ""
+
+
+async def check_listing(agent):
+    """Saved connections only. No inference fallback, ticket or call ledger."""
+    check_budget(settings())
+    discover = adapters.select(agent).discover
+    if not discover:
+        raise Failure("此协议不支持模型列表", "configuration")
+    config, key = credentials(agent)
+    result = await discover(config, key)
+    if not isinstance(result["models"], list):
+        raise Failure("模型列表格式异常", "invalid_response")
+    if agent["model"] not in result["models"]:
+        raise Failure("列表中未找到此模型 ID", "not_listed")
+
+
+def image_limit(agent):
+    if agent["kind"] != "vision" or not agent.get("files", True):
+        return 0
+    adapter = adapters.ADAPTERS.get(protocol_for(agent))
+    if not adapter or "vision" not in adapter.kinds:
+        return 0
+    return min(MAX_IMAGES, adapter.max_images)
+
+
+async def request(agent, prompt, picture, usage, emit):
+    adapter = adapters.select(agent)
+    if picture:
+        count = 1 if isinstance(picture, str) else len(picture)
+        limit = image_limit(agent)
+        if not limit:
+            raise Failure("该模型不支持图片理解或未授权附件", "configuration")
+        if count > limit:
+            raise Failure(f"该模型每项最多接收 {limit} 张图片，请分开发送", "configuration")
+    config, key = credentials(agent)
     if not adapter.streaming or agent["kind"] == "image":
         emit = None
-    return await adapter.generate(config, prompt, picture, usage, emit, key or "")
+    return await adapter.generate(config, prompt, picture, usage, emit, key)
 
 
 class BudgetExceeded(Failure):
@@ -86,6 +119,11 @@ async def call(a, prompt, role, timeout, chat="", picture="", emit=None):
     except httpx.HTTPStatusError as e:
         status = e.response.status_code
         error = {401: "auth", 403: "auth", 429: "rate_limit"}.get(status, "http")
+        if status in (400, 413, 422) and isinstance(picture, list) and len(picture) > 1:
+            raise Failure(
+                f"服务拒绝多图请求（HTTP {status}），请确认模型支持多图并核对数量、大小，或分开发送",
+                error,
+            ) from None
         raise Failure(f"服务返回 HTTP {status}，请检查密钥、模型 ID、地址和配额", error)
     except httpx.RequestError:
         error = "network"

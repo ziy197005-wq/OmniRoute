@@ -26,8 +26,9 @@ class Discovery(TypedDict):
 
 
 Emit = Callable[[str], None]
-# agent, prompt, single data URL (or ""), usage, delta callback, decrypted key
-Generate = Callable[[dict, str, str, Usage, Emit | None, str], Awaitable[str]]
+Pictures = str | list[str]  # "" or one data URL for legacy calls, list for multiple
+MAX_IMAGES = 6
+Generate = Callable[[dict, str, Pictures, Usage, Emit | None, str], Awaitable[str]]
 Discover = Callable[[dict, str], Awaitable[Discovery]]
 
 
@@ -39,6 +40,7 @@ class Adapter:
     discover: Discover | None = None
     streaming: bool = False
     endpoints: tuple[str, ...] = ()
+    max_images: int = 1  # New vision adapters must opt into multiple inputs.
 
 
 def protocol_for(agent):

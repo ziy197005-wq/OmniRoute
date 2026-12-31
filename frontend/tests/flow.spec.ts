@@ -45,11 +45,19 @@ test("连接、路由、会话、并行任务和名单编辑", async ({ page }) 
   await protocol.selectOption("ollama");
   await expect(button("保存 Agent")).toBeDisabled();
   await page.unroute("**/api/test", mockTest);
-  for (const name of ["Claude", "Gemini"]) {
+  for (const [name, native] of [
+    ["Claude", "anthropic"],
+    ["Gemini", "gemini"],
+  ]) {
     await page
       .getByRole("combobox", { name: "服务商", exact: true })
       .selectOption(name);
-    await expect(protocol.locator("option")).toHaveText(["OpenAI 兼容"]);
+    await expect(protocol).toHaveValue("openai");
+    await expect(protocol.locator("option")).toHaveCount(2);
+    await expect(protocol.locator('option[value="openai"]')).toHaveText(
+      "OpenAI 兼容",
+    );
+    await expect(protocol.locator(`option[value="${native}"]`)).toHaveCount(1);
   }
   await page
     .getByRole("combobox", { name: "服务商", exact: true })

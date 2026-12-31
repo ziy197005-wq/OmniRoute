@@ -1,7 +1,10 @@
 import { useState, useEffect } from "react";
 import { Backups } from "./Backups";
 import { Budget } from "./Budget";
+import { ModelComparison } from "./ModelComparison";
+import { HealthChecks, HealthHelp, useHealthChecks } from "./HealthChecks";
 import { PreferenceOptions, Profiles, Weights } from "./Performance";
+import { RoutePreview } from "./RoutePreview";
 import {
   Plus,
   Trash2,
@@ -154,13 +157,27 @@ function Connect({
     [error, fail] = useState(""),
     [busy, wait] = useState(false);
   const cli = form.protocol === "cli";
+  const geminiCompatible = catalog.Gemini[1];
+  const geminiNative = geminiCompatible.replace(/\/openai$/, "");
+  function protocolUrl(id: string) {
+    const url = form.url.replace(/\/+$/, "");
+    if (id === "gemini" && url === geminiCompatible) return geminiNative;
+    if (id === "openai" && form.protocol === "gemini" && url === geminiNative)
+      return geminiCompatible;
+    return form.url;
+  }
   const supportsUrl = (id: string, url: string) => {
     const endpoints = protocols[id].endpoints;
     return !endpoints.length || endpoints.includes(url.replace(/\/+$/, ""));
   };
   const choices = Object.keys(protocols).filter(
     (id) =>
-      protocols[id].kinds.includes(form.kind) && supportsUrl(id, form.url),
+      protocols[id].kinds.includes(form.kind) &&
+      supportsUrl(id, protocolUrl(id)) &&
+      (id !== "gemini" ||
+        form.provider === "Gemini" ||
+        form.provider === "自定义" ||
+        existing?.protocol === id),
   );
   const localCli = form.provider === "Codex + Ollama";
   const [models, list] = useState<string[]>([]);
@@ -202,6 +219,13 @@ function Connect({
       describe([]);
     }
     const next = { ...form, ...fields };
+    if (next.key && next.url !== form.url) {
+      try {
+        if (new URL(next.url).origin !== new URL(form.url).origin) next.key = "";
+      } catch {
+        next.key = "";
+      }
+    }
     if (!supportsUrl(next.protocol, next.url)) next.protocol = "openai";
     set(next);
     proof("");
@@ -267,7 +291,9 @@ function Connect({
           <select
             value={form.protocol}
             disabled={choices.length < 2}
-            onChange={(e) => change({ protocol: e.target.value })}
+            onChange={(e) =>
+              change({ protocol: e.target.value, url: protocolUrl(e.target.value) })
+            }
           >
             {choices.map((id) => (
               <option key={id} value={id}>
@@ -294,7 +320,9 @@ function Connect({
                 placeholder={
                   existing?.hasKey
                     ? "请重新填写密钥，不回显原密钥"
-                    : "本机无鉴权服务可留空"
+                    : form.protocol === "gemini" || form.protocol === "anthropic"
+                      ? "请填写服务商的 API Key"
+                      : "本机无鉴权服务可留空"
                 }
                 value={form.key}
                 onChange={(e) => change({ key: e.target.value.trim() })}
@@ -607,14 +635,18 @@ export function Control({
     modify(undefined);
     add("");
   }
+  const health = useHealthChecks(tab === 1, state.healthChecks);
   async function checkConnection(a: Agent) {
     if (
       !confirm(
         "向 " +
           a.name +
           " 发起真实" +
-          (a.kind === "image" ? "图片生成" : "模型") +
-          "测试？这可能产生费用。",
+          (a.kind === "image" ? "图片生成" : "文本生成") +
+          "测试？可能产生费用，不受预算拦截。最长等待 " +
+          state.settings.timeout +
+          " 秒。" +
+          (a.kind === "vision" ? "本次不验证图片理解。" : ""),
       )
     )
       return;
@@ -1022,6 +1054,11 @@ export function Control({
                 })}
               </section>
             )}
+            <RoutePreview
+              draft={s}
+              agents={all}
+              runPreview={(input) => api("route-preview", input)}
+            />
           </>
         )}
         {tab === 1 && (
@@ -1035,6 +1072,7 @@ export function Control({
                 添加 Agent
               </button>
             </header>
+            {!empty && <HealthHelp offline={health.offline} />}
             {all.map((a) => (
               <div key={a.id} className="row agentRow">
                 <Icon name={a.provider} size={28} />
@@ -1046,14 +1084,12 @@ export function Control({
                     {a.history ? "允许历史" : "无历史"} ·{" "}
                     {a.files ? "允许附件" : "无附件"}
                   </small>
-                  {a.health && (
-                    <small className={a.health.ok ? "success" : "error"}>
-                      {a.health.ok
-                        ? "上次测试通过 · " + a.health.elapsed + " 秒"
-                        : a.health.error}{" "}
-                      · {new Date(a.health.at * 1000).toLocaleString()}
-                    </small>
-                  )}
+                  <HealthChecks
+                    {...health}
+                    agent={a}
+                    supported={state.protocols[a.protocol].discovery}
+                    notice={notice}
+                  />
                 </div>
                 <div className="agentActions">
                   <button
@@ -1217,6 +1253,7 @@ export function Control({
         {tab === 3 && (
           <>
             <Budget state={state} />
+            <ModelComparison report={state.comparison} />
             <Profiles state={state} />
             <Costs logs={state.logs} chats={state.chats} />
           </>

@@ -17,7 +17,8 @@ async def empty_inventory():
 
 
 ollama.inventory = empty_inventory
-server = FastAPI()
+# Mounting the API alone does not run its health scheduler.
+server = FastAPI(lifespan=app.router.lifespan_context)
 
 
 @server.get("/mock/v1/models")

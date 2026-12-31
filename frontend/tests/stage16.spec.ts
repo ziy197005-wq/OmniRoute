@@ -7,7 +7,7 @@ const doc = (name: string, text: string) => ({
   buffer: Buffer.from(text),
 });
 
-test("多附件分配与刷新后重试", async ({ page, request }) => {
+test("多附件分配与刷新后重试", async ({ page, request, baseURL }, testInfo) => {
   async function post(path: string, data: unknown) {
     const r = await request.post("/api/" + path, { data, headers });
     expect(r.ok()).toBeTruthy();
@@ -17,7 +17,7 @@ test("多附件分配与刷新后重试", async ({ page, request }) => {
   for (const model of ["fixture-files", "fixture-ok"]) {
     const connection = {
       provider: "自定义",
-      url: "http://127.0.0.1:18767/mock/v1",
+      url: baseURL + "/mock/v1",
       name: model,
       model,
     };
@@ -59,7 +59,7 @@ test("多附件分配与刷新后重试", async ({ page, request }) => {
   await page.getByLabel("任务 1 接收 合同.txt").check();
   await page.getByLabel("任务 2 接收 报表.txt").check();
   await expect(confirm).toBeEnabled();
-  await page.screenshot({ path: "test-results/file-permission.png" });
+  await page.screenshot({ path: testInfo.outputPath("file-permission.png") });
   await confirm.click();
   await expect(btn("重试")).toBeVisible();
   await expect(page.locator(".answer").first()).toContainText("ALPHA");
@@ -85,7 +85,7 @@ test("多附件分配与刷新后重试", async ({ page, request }) => {
   await dialog.getByRole("combobox").selectOption(pool[1]);
   await expect(permission).not.toBeChecked();
   await permission.check();
-  await page.screenshot({ path: "test-results/file-retry.png" });
+  await page.screenshot({ path: testInfo.outputPath("file-retry.png") });
   await confirm.click();
   await expect(page.locator(".answer").last()).toContainText("BRAVO");
   await expect(page.locator(".answer").first()).toContainText("ALPHA");
@@ -94,10 +94,10 @@ test("多附件分配与刷新后重试", async ({ page, request }) => {
   expect(sends[1].delivery.contents).toEqual({ "1": "BRAVO" });
   expect(sends[1].delivery.grants).toEqual([[], [1]]);
 });
-test("拖放、粘贴、移除及移动端布局", async ({ page, request }) => {
+test("拖放、粘贴、移除及移动端布局", async ({ page, request, baseURL }, testInfo) => {
   const connection = {
     provider: "自定义",
-    url: "http://127.0.0.1:18767/mock/v1",
+    url: baseURL + "/mock/v1",
     name: "视觉检查",
     model: "fixture-vision",
     kind: "vision",
@@ -147,7 +147,7 @@ test("拖放、粘贴、移除及移动端布局", async ({ page, request }) => 
   });
   await expect(btn("预览 截图.png")).toBeVisible();
   await input.fill("描述图片");
-  await page.screenshot({ path: "test-results/file-mobile.png" });
+  await page.screenshot({ path: testInfo.outputPath("file-mobile.png") });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
     390,
   );

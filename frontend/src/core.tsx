@@ -1,4 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
+import type { ComparisonReport } from "./ModelComparison";
 import { X, Boxes, Check } from "lucide-react";
 import gpt from "@lobehub/icons-static-svg/icons/openai.svg";
 import gemini from "@lobehub/icons-static-svg/icons/gemini-color.svg";
@@ -97,7 +98,23 @@ export type Log = {
   output: number | null;
   cost: number | null;
 };
+export type HealthSchedule = {
+  revision: string | null;
+  minutes: number;
+  nextAt: number;
+  fresh: boolean;
+  last: {
+    role: "健康检查";
+    status: "listed" | "failed" | "skipped";
+    errorCode: string | null;
+    elapsed: number;
+    at: number;
+    expiresAt: number;
+  } | null;
+};
 export type State = {
+  comparison: ComparisonReport;
+  healthChecks: Record<string, HealthSchedule>;
   protocols: Record<
     string,
     {
@@ -194,6 +211,7 @@ export type Attachment = {
 };
 export type Plan = {
   attachments?: Attachment[];
+  imageLimits?: Record<string, number>;
   project?: Project;
   distribution?: Settings["distribution"];
   id: string;

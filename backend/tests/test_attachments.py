@@ -192,3 +192,31 @@ def test_image_delivery(client, monkeypatch):
         "/api/run", json={**run, "delivery": dict(grants=[[0]], contents={"0": uri})}
     ).is_success
     assert calls == [uri] and uri not in json.dumps(store.get("chat", p["chat"]))
+
+    legacy = client.post(
+        "/api/plan", json=dict(text="hello", agent=a, picture=uri, filename="old.png")
+    ).json()
+    assert client.post("/api/run", json=dict(id=legacy["id"], agents=[a])).is_success
+    assert calls == [uri, uri] and uri not in json.dumps(store.get("chat", legacy["chat"]))
+
+
+def test_six_documents(client, monkeypatch):
+    a, _ = setup(monkeypatch, client)
+    values = {j: f"document-{j}" for j in range(6)}
+    files = [doc(f"{j}.txt", value) for j, value in values.items()]
+    plan = client.post(
+        "/api/plan", json=dict(text="hello", agent=a, attachments=files)
+    ).json()
+    prompts = []
+
+    async def mock(agent, prompt, picture, *args):
+        prompts.append((prompt, picture))
+        return "ok"
+
+    monkeypatch.setattr(providers, "request", mock)
+    delivery = dict(grants=[list(reversed(values))], contents=values)
+    assert client.post(
+        "/api/run", json=dict(id=plan["id"], agents=[a], delivery=delivery)
+    ).is_success
+    (prompt, picture), = prompts
+    assert not picture and all(v in prompt for v in values.values())
