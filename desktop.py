@@ -16,7 +16,7 @@ import win32api
 import win32con as wc
 import win32gui as gui
 
-CLASS = "OmniRoute.Desktop.016"
+CLASS = "OmniRoute.Desktop.017"
 APP = "OmniRoute"
 EVENT = wc.WM_USER + 7
 OPEN = wc.WM_USER + 8
