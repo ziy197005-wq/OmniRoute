@@ -2,6 +2,24 @@
 
 OmniRoute 是本地单用户的多模型对话与调度平台。平台管理计划、执行、上下文和结果。执行模型无法通过平台直接调用其他执行模型。
 
+**[下载 OmniRoute.exe（Windows x64，v0.17.0，19.2 MiB）](https://github.com/ziy197005-wq/OmniRoute/releases/download/v0.17.0/OmniRoute.exe)** · [发布说明](https://github.com/ziy197005-wq/OmniRoute/releases/tag/v0.17.0)
+
+## 下载后如何使用
+
+1. 将 `OmniRoute.exe` 保存到常用文件夹，双击运行。无需安装 Python 或 Node.js。软件优先打开 Edge 应用窗口，也可在浏览器访问 [本机工作台](http://127.0.0.1:8766)。
+2. 打开「路由控制 → 模型与 Agent」，选择服务商，填写服务地址、API Key 和模型 ID。程序不内置模型或密钥。使用本地模型时请先安装并启动 Ollama。
+3. 点击「测试连接」，成功后在 5 分钟内保存 Agent。测试会发出真实请求，可能产生费用。选择路由模式，核对参与调度的模型，点击「保存配置」，然后进入「对话」。
+4. 关闭窗口后，程序仍在系统托盘运行。单击托盘图标可重新打开，右键选择「退出并停止服务」可完全退出。
+
+<details>
+<summary>校验下载文件（当前 Windows 程序未签名）</summary>
+
+在下载目录打开 PowerShell，运行 `Get-FileHash .\OmniRoute.exe -Algorithm SHA256`。v0.17.0 的 SHA-256 应为以下值，若不一致请勿运行。
+
+`DF6197C94049068F0CE54E7F63047A61263F694399CB7BE7F5261DEA8FA22EF5`
+
+</details>
+
 [开发交接](docs/HANDOFF.md) · [当前进度](docs/PROGRESS.md) · [新对话提示词](docs/PROMPTS.md)
 
 ## 0.17.0 原生协议、多图与路由检查
@@ -111,9 +129,7 @@ uv pip install --python .venv/Scripts/python.exe pyinstaller==6.22.3
 
 「复测」会实际调用选定模型并显示最近一次结果和耗时。编辑连接沿用原有路由分配，需重新测试并填写原先使用的密钥。切换服务商或能力类型时请新建连接。编辑成功后，待执行的计划需重新提交。
 
-## 在 Windows 上开始
-
-双击 [启动OmniRoute.cmd](启动OmniRoute.cmd)，访问 [本机工作台](http://127.0.0.1:8765)。首次从源码安装需要 uv 和 Node.js，脚本会创建 Python 3.12 环境并构建界面。已构建的工作区可以直接启动。退出时双击 [停止OmniRoute.cmd](停止OmniRoute.cmd)，服务会等待当前请求结束。
+## 首次配置模型与路由
 
 1. 在「路由控制」选择服务商，或在「模型与 Agent」中添加自定义连接。
 2. 填写服务地址和密钥。使用「获取可用模型」选择 ID，或直接填写服务商提供的模型 ID。按模型实际能力选择文本、图片理解或图片生成。
@@ -162,8 +178,10 @@ npm --prefix frontend ci
 npm --prefix frontend run build
 .venv\Scripts\python.exe -X utf8 -m pytest -q backend/tests
 npm --prefix frontend test
-.venv\Scripts\python.exe -X utf8 serve.py
+.venv\Scripts\python.exe -X utf8 serve.py --open
 ```
+
+源码工作台使用 `http://127.0.0.1:8765`。在仓库根目录另开 PowerShell，运行 `.venv\Scripts\python.exe -X utf8 serve.py --stop` 可停止源码服务。
 
 要额外验证真实本机模型，启动 Ollama，在当前终端设置 `$env:OMNI_TEST_LOCAL='qwen3.5:2b'`，运行 `.venv\Scripts\python.exe -X utf8 -m pytest -qs backend/tests/test_live_ollama.py`。该测试要求模型已经安装，使用临时数据库，资源紧张时停止。
 

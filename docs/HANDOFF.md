@@ -4,7 +4,7 @@
 
 ## 新对话从哪里开始
 
-1. 在同一个 Codex 项目打开新对话。工作目录为 `D:\Codex_workplace\OmniRoute`，交接资料维护在[私有仓库的 dev 分支](https://github.com/ziy197005-wq/OmniRoute/tree/dev/docs)。如果当前在 `main` 或 `test` 且没有这些文件，可先用 `git show dev:docs/PROGRESS.md` 只读查看，不要带着未提交改动切换分支。
+1. 在同一个 Codex 项目打开新对话。工作目录为 `D:\Codex_workplace\OmniRoute`，交接资料维护在[公开仓库的 dev 分支](https://github.com/ziy197005-wq/OmniRoute/tree/dev/docs)。如果当前在 `main` 或 `test` 且没有这些文件，可先用 `git show dev:docs/PROGRESS.md` 只读查看，不要带着未提交改动切换分支。
 2. 看 [进度表](PROGRESS.md) 的「下一步」。下一轮先确认目标和验收范围。每个代码块都是完整任务，只复制一个即可。进度不明或意外中断时用 [00 接续](PROMPTS.md#p00)。
 3. 一个对话完成一个模块的后端、前端、测试和记录。默认按编号串行。多个对话共用同一目录和 Git 分支，同时切换分支或改共享文件会互相影响。上一项交接完成之后再开启下一项。
 4. 完成后让新对话读取仓库文件，不需要粘贴旧聊天记录、日志或密钥。某项被阻塞时，按下表的真实依赖选择可独立推进的模块，先在进度表写明调整。
@@ -111,7 +111,7 @@ Get-Content docs/PROGRESS.md -Encoding utf8
 
 | 入口 | 用途与边界 |
 | --- | --- |
-| `serve.py`，端口 8765 | 源码工作台，数据位于 `.local/omni.sqlite`。双击根目录的启动、停止脚本。已有服务运行时避免重复启动。 |
+| `serve.py`，端口 8765 | 源码工作台，数据位于 `.local/omni.sqlite`。在已构建的仓库根目录运行 `.venv\Scripts\python.exe serve.py --open`，停止时使用 `--stop`。已有服务运行时避免重复启动。 |
 | `desktop.py`，端口 8766 | Windows 桌面版，数据位于 `%LOCALAPPDATA%\OmniRoute`，托盘退出才会停止。与源码环境独立。 |
 | `backend/tests/browser_server.py`，端口 18767 | Playwright 自动启动，临时数据库和模拟 API。先构建前端，避免并发运行两套浏览器测试。 |
 | `dist/OmniRoute.exe` | 本机生成的未签名程序，Git 忽略。新机器要重新构建。`--verify` 使用临时库自检。 |
@@ -132,7 +132,7 @@ git diff --check
 
 1. 只暂存本项代码、测试和相应文档。检查 `git diff --cached --check`，在 `dev` 创建功能提交。把实际短号写入 [进度表](PROGRESS.md)，再单独提交交接记录。进度表记录功能提交，避免引用自身尚未生成的提交号。
 2. 写清成功、失败、跳过、遗留、下一项及第一条操作。遇到中断可先保留未完成修改和检查点，说明路径及复现方式。未通过的模块不标为已验收。不能仅靠上一条聊天消息续接。
-3. `dev` 用于集成，`test` 用于验收，`main` 仅稳定版。普通模块不推进稳定分支。需要远端协作时按已有授权同步私有仓库，记录本地与远端实际状态。分叉时核对差异，不强推。
+3. `dev` 用于集成，`test` 用于验收，`main` 仅稳定版。普通模块不推进稳定分支。需要远端协作时按已有授权同步远端仓库，记录本地与远端实际状态。分叉时核对差异，不强推。
 4. 发布对话先确认工作区干净和远端没有新提交，再依次进行以下操作。各段只有上一段通过后才能继续。保持已有的快进流程。
 
 ```powershell
@@ -146,7 +146,7 @@ git merge --ff-only test
 git switch dev
 ```
 
-在发布范围和推送授权明确时执行 `git push --atomic origin dev test main`，用 `git ls-remote --heads origin` 核验。跟进记录若在发版后新增，只提交到 `dev` 并注明稳定代码提交。保持仓库私有，不上传 EXE、日志或用户数据。
+在发布范围和推送授权明确时执行 `git push --atomic origin dev test main`，用 `git ls-remote --heads origin` 核验。跟进记录若在发版后新增，只提交到 `dev` 并注明稳定代码提交。仓库已公开。Windows 可执行文件作为 GitHub Release 附件分发，核对 README 下载地址和 SHA-256。不要提交密钥、日志或用户数据。
 
 <a id="backlog"></a>
 
